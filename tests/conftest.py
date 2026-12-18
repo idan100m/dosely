@@ -2,7 +2,7 @@ import os
 
 # Settings for the tests only. They must be set BEFORE the server code is imported.
 # The tests use their own Postgres and Redis databases, so real data is never touched.
-os.environ["POSTGRES_DB"] = "pocketpharma_test"
+os.environ["POSTGRES_DB"] = "dosely_test"
 os.environ["REDIS_DB"] = "1"
 os.environ["SECRET_KEY"] = "test-secret-only-for-tests-0123456789abcdef"
 

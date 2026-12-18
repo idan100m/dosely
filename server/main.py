@@ -17,7 +17,7 @@ from server.security import (
 # A drug shows an expiry alert when it expires within this many days.
 EXPIRY_ALERT_DAYS = 30
 
-app = FastAPI(title="PocketPharma")
+app = FastAPI(title="Dosely")
 create_tables()
 redis_client = get_redis()
 
