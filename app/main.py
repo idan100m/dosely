@@ -9,7 +9,7 @@ API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
 
 
 def main(page: ft.Page):
-    page.title = "PocketPharma"
+    page.title = "Dosely"
     page.scroll = ft.ScrollMode.AUTO
 
     # The login token lives here while the app is open.
@@ -72,7 +72,7 @@ def main(page: ft.Page):
             message("Account created. Logging you in...")
             do_login(e)
 
-        show("PocketPharma", name, email, password,
+        show("Dosely", name, email, password,
              ft.Row([ft.Button("Log in", on_click=do_login),
                      ft.TextButton("Sign up", on_click=do_signup)]))
 

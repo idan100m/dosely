@@ -1,4 +1,4 @@
-# PocketPharma
+# Dosely
 
 A medication tracker, built fully in Python.
 Scan the NFC tag on a medicine bottle and the drug, with that bottle's expiry date, is added to your personal list. You only type your dose.
