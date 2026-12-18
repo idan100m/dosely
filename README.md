@@ -49,7 +49,7 @@ The server's interactive docs are at http://127.0.0.1:8000/docs.
 ## Run the tests
 
 ```bash
-docker compose exec postgres createdb -U pocketpharma pocketpharma_test   # once
+docker compose exec postgres createdb -U dosely dosely_test   # once
 python -m pytest
 ```
 

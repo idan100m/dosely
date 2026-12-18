@@ -10,8 +10,8 @@ load_dotenv()
 # Where Postgres is and how to log in. The values come from .env.
 DB_HOST = os.environ.get("POSTGRES_HOST", "localhost")
 DB_PORT = os.environ.get("POSTGRES_PORT", "5432")
-DB_NAME = os.environ.get("POSTGRES_DB", "pocketpharma")
-DB_USER = os.environ.get("POSTGRES_USER", "pocketpharma")
+DB_NAME = os.environ.get("POSTGRES_DB", "dosely")
+DB_USER = os.environ.get("POSTGRES_USER", "dosely")
 DB_PASSWORD = os.environ.get("POSTGRES_PASSWORD")
 
 
