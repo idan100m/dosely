@@ -99,17 +99,33 @@ def main(page: ft.Page):
             message("Saved: you took it" if ok else data)
             show_my_meds()
 
+        def set_pills(med_id, field):
+            # V2: the user counted the pills or bought a new pack.
+            if not field.value.strip().isdigit():
+                return message("Type a number, like 30")
+            ok, data = call("PUT", f"/my-medications/{med_id}/pills",
+                            {"pills_left": int(field.value)})
+            message("Pills saved" if ok else data)
+            show_my_meds()
+
         cards = []
         for med in meds:
             last = med["last_taken"] or "never"
             dose = f"My dose: {med['dose']}\n" if med["dose"] else ""
-            cards.append(ft.Card(ft.ListTile(
-                title=ft.Text(f"{med['name']} {med['strength'] or ''}"),
-                subtitle=ft.Text(f"Expires {med['expiry_date']} · Last taken: {last}\n"
-                                 f"{dose}{med['instructions'] or ''}"),
-                is_three_line=True,
-                trailing=ft.Button("I took it", on_click=lambda e, i=med["id"]: take(i)),
-            )))
+            pills = "" if med["pills_left"] is None else f" · Pills left: {med['pills_left']}"
+            pills_field = ft.TextField(label="Pills left", width=120, dense=True)
+            cards.append(ft.Card(ft.Column([
+                ft.ListTile(
+                    title=ft.Text(f"{med['name']} {med['strength'] or ''}"),
+                    subtitle=ft.Text(f"Expires {med['expiry_date']} · Last taken: {last}{pills}\n"
+                                     f"{dose}{med['instructions'] or ''}"),
+                    is_three_line=True,
+                    trailing=ft.Button("I took it", on_click=lambda e, i=med["id"]: take(i)),
+                ),
+                ft.Row([pills_field,
+                        ft.TextButton("Save pills",
+                                      on_click=lambda e, i=med["id"], f=pills_field: set_pills(i, f))]),
+            ])))
         if not cards:
             cards.append(ft.Text("Your list is empty. Scan a tag to add a drug."))
         show(f"Hi {state['name']}, your medications", *cards)
@@ -136,10 +152,15 @@ def main(page: ft.Page):
                     warning_text(w["severity"], f"with {w['with_drug']}", w["message"]))
             if data["my_medication_id"] is None:
                 dose = ft.TextField(label="My dose (optional)")
+                pills = ft.TextField(label="Pills in the bottle (optional)")
 
                 def do_add(e):
+                    count = pills.value.strip()
+                    if count and not count.isdigit():
+                        return message("Pills must be a number, like 30")
                     ok, msg = call("POST", "/my-medications",
-                                   {"nfc_code": bottle["nfc_code"], "dose": dose.value or None})
+                                   {"nfc_code": bottle["nfc_code"], "dose": dose.value or None,
+                                    "pills_left": int(count) if count else None})
                     if not ok:
                         return message(msg)
                     if msg["warnings"]:
@@ -148,7 +169,7 @@ def main(page: ft.Page):
                         message(f"{bottle['name']} added to your list")
                     go_home()
 
-                result.controls += [dose, ft.Button("Add to my list", on_click=do_add)]
+                result.controls += [dose, pills, ft.Button("Add to my list", on_click=do_add)]
             else:
                 def do_remove(e):
                     ok, msg = call("DELETE", f"/my-medications/{data['my_medication_id']}")
@@ -185,13 +206,50 @@ def main(page: ft.Page):
             rows.append(ft.Text("No risky mixes, and nothing expires soon."))
         show("Alerts", *rows)
 
+    # ---------- Shopping list (V2) ----------
+
+    def show_shopping():
+        ok, items = call("GET", "/shopping-list")
+        if not ok:
+            return message(items)
+        new_item = ft.TextField(label="Add something to buy", expand=True)
+
+        def do_add(e):
+            if not new_item.value.strip():
+                return
+            ok, data = call("POST", "/shopping-list", {"item": new_item.value})
+            if not ok:
+                return message(data)
+            show_shopping()
+
+        def bought(item_id):
+            ok, data = call("DELETE", f"/shopping-list/{item_id}")
+            if not ok:
+                return message(data)
+            show_shopping()
+
+        rows = []
+        for it in items:
+            if it["auto"]:
+                # Added by the server. It leaves the list after a refill on "My meds".
+                rows.append(ft.ListTile(title=ft.Text(it["item"]),
+                                        subtitle=ft.Text(it["reason"], color=ft.Colors.ORANGE)))
+            else:
+                rows.append(ft.ListTile(
+                    title=ft.Text(it["item"]),
+                    trailing=ft.TextButton("Bought", on_click=lambda e, i=it["id"]: bought(i)),
+                ))
+        if not rows:
+            rows.append(ft.Text("Nothing to buy."))
+        show("Shopping list", ft.Row([new_item, ft.Button("Add", on_click=do_add)]), *rows)
+
     # ---------- History ----------
 
     def show_history():
         ok, items = call("GET", "/history")
         if not ok:
             return message(items)
-        words = {"added": "Added", "removed": "Removed", "took": "Took"}
+        words = {"added": "Added", "removed": "Removed", "took": "Took", "refilled": "Refilled"}
         rows = [ft.Text(f"{h['created_at']}  {words.get(h['action'], h['action'])} {h['drug_name']}")
                 for h in items]
         if not rows:
@@ -204,13 +262,14 @@ def main(page: ft.Page):
         state["token"] = None
         show_login()
 
-    screens = [show_my_meds, show_scan, show_alerts, show_history, logout]
+    screens = [show_my_meds, show_scan, show_alerts, show_shopping, show_history, logout]
 
     nav = ft.NavigationBar(
         destinations=[
             ft.NavigationBarDestination(icon=ft.Icons.MEDICATION, label="My meds"),
             ft.NavigationBarDestination(icon=ft.Icons.NFC, label="Scan"),
             ft.NavigationBarDestination(icon=ft.Icons.WARNING_AMBER, label="Alerts"),
+            ft.NavigationBarDestination(icon=ft.Icons.SHOPPING_CART, label="Shopping"),
             ft.NavigationBarDestination(icon=ft.Icons.HISTORY, label="History"),
             ft.NavigationBarDestination(icon=ft.Icons.LOGOUT, label="Log out"),
         ],

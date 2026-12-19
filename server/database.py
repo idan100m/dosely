@@ -88,6 +88,20 @@ def create_tables():
         CHECK (drug_a_id < drug_b_id),
         UNIQUE (drug_a_id, drug_b_id)
     );
+
+    -- V2: how many pills are left in the bottle. NULL = the user did not say.
+    -- "ADD COLUMN IF NOT EXISTS" adds it to a database made by V1 without losing data.
+    ALTER TABLE my_medications
+        ADD COLUMN IF NOT EXISTS pills_left INTEGER CHECK (pills_left >= 0);
+
+    -- V2: things the user typed in to buy. Drugs that run low or expire
+    -- are added to the list by the server on the fly, so they are not saved here.
+    CREATE TABLE IF NOT EXISTS shopping_list (
+        id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        item TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
     """)
     conn.commit()
     conn.close()

@@ -3,7 +3,7 @@ from datetime import date
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from server.cache import CACHE_SECONDS, get_redis
 from server.database import get_connection, create_tables
@@ -16,6 +16,8 @@ from server.security import (
 
 # A drug shows an expiry alert when it expires within this many days.
 EXPIRY_ALERT_DAYS = 30
+# V2: a drug goes on the shopping list when this many pills or fewer are left.
+LOW_PILLS = 7
 
 app = FastAPI(title="Dosely")
 create_tables()
@@ -38,6 +40,15 @@ class LoginData(BaseModel):
 class AddMedicationData(BaseModel):
     nfc_code: str
     dose: str | None = None  # optional, e.g. "1 tablet"
+    pills_left: int | None = Field(default=None, ge=0)  # V2, optional, e.g. 30
+
+
+class PillsData(BaseModel):
+    pills_left: int = Field(ge=0)  # ge=0: FastAPI refuses negative numbers with 422
+
+
+class ShoppingItemData(BaseModel):
+    item: str = Field(min_length=1)
 
 
 # ---------- Small helper ----------
@@ -176,7 +187,7 @@ def list_my_medications(user_id: int = Depends(get_current_user_id)):
     conn = get_connection()
     rows = conn.execute(
         """
-        SELECT m.id, m.dose, b.nfc_code, b.expiry_date, d.name, d.strength, d.instructions,
+        SELECT m.id, m.dose, m.pills_left, b.nfc_code, b.expiry_date, d.name, d.strength, d.instructions,
                (SELECT MAX(taken_at) FROM doses_taken WHERE my_medication_id = m.id) AS last_taken
         FROM my_medications m
         JOIN bottles b ON b.id = m.bottle_id
@@ -212,8 +223,9 @@ def add_my_medication(
     # so it is stored in one place only.
     # RETURNING id gives back the id Postgres made for the new row.
     new = conn.execute(
-        "INSERT INTO my_medications (user_id, bottle_id, dose) VALUES (%s, %s, %s) RETURNING id",
-        (user_id, bottle["bottle_id"], data.dose),
+        "INSERT INTO my_medications (user_id, bottle_id, dose, pills_left) "
+        "VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_id, bottle["bottle_id"], data.dose, data.pills_left),
     ).fetchone()
     add_history(conn, user_id, "added", bottle["drug_id"])
     conn.commit()
@@ -261,10 +273,33 @@ def take_dose(medication_id: int, user_id: int = Depends(get_current_user_id)):
     conn.execute(
         "INSERT INTO doses_taken (my_medication_id) VALUES (%s)", (medication_id,)
     )
+    # V2: one pill less. "pills_left > 0" keeps it from going below 0,
+    # and a NULL count (unknown) is left alone.
+    conn.execute(
+        "UPDATE my_medications SET pills_left = pills_left - 1 WHERE id = %s AND pills_left > 0",
+        (medication_id,),
+    )
     add_history(conn, user_id, "took", med["drug_id"])
     conn.commit()
     conn.close()
     return {"message": "Dose saved"}
+
+
+@app.put("/my-medications/{medication_id}/pills")
+def set_pills_left(
+    medication_id: int, data: PillsData, user_id: int = Depends(get_current_user_id)
+):
+    # V2: the user counted the pills, or bought a new pack (a refill).
+    conn = get_connection()
+    med = get_my_medication(conn, medication_id, user_id)
+    conn.execute(
+        "UPDATE my_medications SET pills_left = %s WHERE id = %s",
+        (data.pills_left, medication_id),
+    )
+    add_history(conn, user_id, "refilled", med["drug_id"])
+    conn.commit()
+    conn.close()
+    return {"pills_left": data.pills_left}
 
 
 # ---------- History ----------
@@ -290,13 +325,17 @@ def get_history(user_id: int = Depends(get_current_user_id)):
 # ---------- Expiry alerts ----------
 
 
+def days_until(expiry_date) -> int:
+    # expiry_date is already a date (Postgres DATE), so we can subtract directly.
+    return (expiry_date - date.today()).days
+
+
 @app.get("/alerts/expiry")
 def expiry_alerts(user_id: int = Depends(get_current_user_id)):
     rows = list_my_medications(user_id)
     alerts = []
     for med in rows:
-        # expiry_date is already a date (Postgres DATE), so we can subtract directly.
-        days_left = (med["expiry_date"] - date.today()).days
+        days_left = days_until(med["expiry_date"])
         if days_left <= EXPIRY_ALERT_DAYS:
             alerts.append(
                 {
@@ -338,3 +377,65 @@ def interaction_alerts(user_id: int = Depends(get_current_user_id)):
     ).fetchall()
     conn.close()
     return [dict(row) for row in rows]
+
+
+# ---------- Shopping list (V2) ----------
+
+
+@app.get("/shopping-list")
+def get_shopping_list(user_id: int = Depends(get_current_user_id)):
+    items = []
+    # 1. Drugs the server adds by itself: running low, or expiring soon.
+    #    They are worked out each time, so they leave the list by themselves
+    #    after a refill (PUT .../pills) or when the drug is removed.
+    for med in list_my_medications(user_id):
+        days_left = days_until(med["expiry_date"])
+        if med["pills_left"] is not None and med["pills_left"] <= LOW_PILLS:
+            reason = f"Only {med['pills_left']} pills left"
+        elif days_left < 0:
+            reason = "Expired"
+        elif days_left <= EXPIRY_ALERT_DAYS:
+            reason = f"Expires in {days_left} days"
+        else:
+            continue
+        items.append({"id": None, "item": med["name"], "reason": reason, "auto": True,
+                      "my_medication_id": med["id"]})
+
+    # 2. Things the user typed in.
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT id, item FROM shopping_list WHERE user_id = %s ORDER BY id", (user_id,)
+    ).fetchall()
+    conn.close()
+    for row in rows:
+        items.append({"id": row["id"], "item": row["item"], "reason": None, "auto": False,
+                      "my_medication_id": None})
+    return items
+
+
+@app.post("/shopping-list", status_code=201)
+def add_shopping_item(data: ShoppingItemData, user_id: int = Depends(get_current_user_id)):
+    conn = get_connection()
+    new = conn.execute(
+        "INSERT INTO shopping_list (user_id, item) VALUES (%s, %s) RETURNING id",
+        (user_id, data.item.strip()),
+    ).fetchone()
+    conn.commit()
+    conn.close()
+    return {"id": new["id"]}
+
+
+@app.delete("/shopping-list/{item_id}")
+def remove_shopping_item(item_id: int, user_id: int = Depends(get_current_user_id)):
+    # "Bought it": delete the row. user_id in the WHERE means
+    # nobody can delete someone else's item.
+    conn = get_connection()
+    deleted = conn.execute(
+        "DELETE FROM shopping_list WHERE id = %s AND user_id = %s RETURNING id",
+        (item_id, user_id),
+    ).fetchone()
+    conn.commit()
+    conn.close()
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return {"message": "Removed"}

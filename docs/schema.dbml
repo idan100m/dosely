@@ -26,6 +26,7 @@ Table my_medications {
   bottle_id integer [ref: > bottles.id]
   dose varchar
   active boolean
+  pills_left integer // V2, NULL = unknown
 }
 
 Table doses_taken {
@@ -52,4 +53,12 @@ Table interactions {
   indexes {
     (drug_a_id, drug_b_id) [unique]
   }
+}
+
+// V2: things the user typed in to buy
+Table shopping_list {
+  id integer [pk, increment]
+  user_id integer [ref: > users.id]
+  item varchar
+  created_at datetime
 }

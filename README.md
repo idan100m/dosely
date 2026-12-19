@@ -61,12 +61,16 @@ python -m pytest
 | POST | `/login` | no | Check email + password, return a token |
 | GET | `/scan/{nfc_code}` | yes | Find the bottle for a tag (drug + expiry date), and say if it is in my list |
 | GET | `/my-medications` | yes | My active drugs, with last time taken |
-| POST | `/my-medications` | yes | Add a scanned bottle to my list (I only send my dose) |
+| POST | `/my-medications` | yes | Add a scanned bottle to my list (I send my dose, and in V2 how many pills are in it) |
 | DELETE | `/my-medications/{id}` | yes | Remove a drug from my list |
-| POST | `/my-medications/{id}/take` | yes | "I took it" |
+| POST | `/my-medications/{id}/take` | yes | "I took it" (V2: one pill less) |
+| PUT | `/my-medications/{id}/pills` | yes | V2: set how many pills are left (after counting or a refill) |
 | GET | `/history` | yes | Everything I did, newest first |
 | GET | `/alerts/expiry` | yes | My drugs that expire within 30 days, or already expired |
 | GET | `/alerts/interactions` | yes | V2: risky drug pairs in my list, most dangerous first |
+| GET | `/shopping-list` | yes | V2: my drugs with 7 pills or fewer, or expiring within 30 days, plus what I typed in |
+| POST | `/shopping-list` | yes | V2: add something to buy |
+| DELETE | `/shopping-list/{id}` | yes | V2: "Bought it", remove a typed-in item |
 
 **V2 dangerous mix warnings:** `/scan` and `POST /my-medications` also return `warnings`: the drugs in my list that are risky with this one.
 The demo pairs are in `server/seed.py` (try NFC-006 Aspirin and NFC-007 Warfarin). They are a small demo list, not medical advice.
