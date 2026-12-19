@@ -1,20 +1,6 @@
 from datetime import date, timedelta
 
-from fastapi.testclient import TestClient
-
-from server.main import app
-from server.seed import seed
-
-seed()
-client = TestClient(app)
-
-
-def login_as(email):
-    # Make a user and log in. Returns the header that protected routes need.
-    client.post("/signup", json={"name": "Test", "email": email, "password": "pw123"})
-    response = client.post("/login", json={"email": email, "password": "pw123"})
-    assert response.status_code == 200
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+from helpers import client, login_as
 
 
 def test_login_wrong_password():

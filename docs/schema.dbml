@@ -41,3 +41,15 @@ Table history {
   drug_id integer [ref: > drugs.id]
   created_at datetime
 }
+
+// V2: drug pairs that are dangerous together (smaller drug id first)
+Table interactions {
+  id integer [pk, increment]
+  drug_a_id integer [ref: > drugs.id]
+  drug_b_id integer [ref: > drugs.id]
+  severity varchar // high, medium or low
+  message text
+  indexes {
+    (drug_a_id, drug_b_id) [unique]
+  }
+}

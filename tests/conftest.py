@@ -12,7 +12,8 @@ from server.database import get_connection
 # Start every test run from empty: delete the old test tables...
 conn = get_connection()
 conn.execute(
-    "DROP TABLE IF EXISTS history, doses_taken, my_medications, bottles, drugs, users"
+    "DROP TABLE IF EXISTS interactions, history, doses_taken, my_medications, "
+    "bottles, drugs, users"
 )
 conn.commit()
 conn.close()

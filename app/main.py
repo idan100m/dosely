@@ -42,6 +42,13 @@ def main(page: ft.Page):
     def message(text):
         page.show_dialog(ft.SnackBar(ft.Text(text)))
 
+    # V2: colors for the dangerous mix warnings.
+    SEVERITY_COLORS = {"high": ft.Colors.RED, "medium": ft.Colors.ORANGE, "low": ft.Colors.AMBER}
+
+    def warning_text(severity, title, text):
+        return ft.Text(f"{severity.upper()} RISK: {title}. {text}",
+                       color=SEVERITY_COLORS.get(severity), size=16)
+
     def show(screen_title, *controls):
         """Clear the page and show one screen."""
         page.controls.clear()
@@ -123,6 +130,10 @@ def main(page: ft.Page):
             result.controls.append(ft.Text(f"{bottle['name']} {bottle['strength'] or ''}", size=18))
             result.controls.append(ft.Text(f"Expires {bottle['expiry_date']}"))
             result.controls.append(ft.Text(bottle["instructions"] or ""))
+            # V2: warn if this drug is risky with a drug already in my list.
+            for w in data["warnings"]:
+                result.controls.append(
+                    warning_text(w["severity"], f"with {w['with_drug']}", w["message"]))
             if data["my_medication_id"] is None:
                 dose = ft.TextField(label="My dose (optional)")
 
@@ -131,7 +142,10 @@ def main(page: ft.Page):
                                    {"nfc_code": bottle["nfc_code"], "dose": dose.value or None})
                     if not ok:
                         return message(msg)
-                    message(f"{bottle['name']} added to your list")
+                    if msg["warnings"]:
+                        message(f"{bottle['name']} added. Check the risky mix in Alerts.")
+                    else:
+                        message(f"{bottle['name']} added to your list")
                     go_home()
 
                 result.controls += [dose, ft.Button("Add to my list", on_click=do_add)]
@@ -155,7 +169,12 @@ def main(page: ft.Page):
         ok, alerts = call("GET", "/alerts/expiry")
         if not ok:
             return message(alerts)
-        rows = []
+        ok, mixes = call("GET", "/alerts/interactions")
+        if not ok:
+            return message(mixes)
+        # V2: risky mixes first, they matter more than expiry dates.
+        rows = [warning_text(m["severity"], f"{m['drug_a']} + {m['drug_b']}", m["message"])
+                for m in mixes]
         for a in alerts:
             if a["expired"]:
                 text, color = f"{a['name']}: EXPIRED on {a['expiry_date']}", ft.Colors.RED
@@ -163,8 +182,8 @@ def main(page: ft.Page):
                 text, color = f"{a['name']}: expires in {a['days_left']} days", ft.Colors.ORANGE
             rows.append(ft.Text(text, color=color, size=16))
         if not rows:
-            rows.append(ft.Text("Nothing expires soon."))
-        show("Expiry alerts", *rows)
+            rows.append(ft.Text("No risky mixes, and nothing expires soon."))
+        show("Alerts", *rows)
 
     # ---------- History ----------
 

@@ -32,7 +32,7 @@ python -c "import secrets; print(secrets.token_hex(32))"   # paste this as SECRE
 # 2. Start Postgres, Redis and the API
 docker compose up -d --build
 
-# 3. Add 5 demo drugs and their bottles (NFC-001 ... NFC-005)
+# 3. Add 7 demo drugs, their bottles (NFC-001 ... NFC-007) and the risky pairs
 docker compose exec api python -m server.seed
 
 # 4. Start the app
@@ -66,3 +66,7 @@ python -m pytest
 | POST | `/my-medications/{id}/take` | yes | "I took it" |
 | GET | `/history` | yes | Everything I did, newest first |
 | GET | `/alerts/expiry` | yes | My drugs that expire within 30 days, or already expired |
+| GET | `/alerts/interactions` | yes | V2: risky drug pairs in my list, most dangerous first |
+
+**V2 dangerous mix warnings:** `/scan` and `POST /my-medications` also return `warnings`: the drugs in my list that are risky with this one.
+The demo pairs are in `server/seed.py` (try NFC-006 Aspirin and NFC-007 Warfarin). They are a small demo list, not medical advice.

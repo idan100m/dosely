@@ -87,6 +87,35 @@ def login(data: LoginData):
     }
 
 
+# ---------- Dangerous mix warnings (V2) ----------
+
+# Sort warnings so the most dangerous come first.
+SEVERITY_ORDER = "CASE i.severity WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END"
+
+
+def mix_warnings(conn, user_id: int, drug_id: int):
+    # Is this drug risky with any drug already in my list?
+    # Pairs are saved smaller id first, so LEAST/GREATEST puts
+    # (this drug, my drug) in the same order as the table.
+    rows = conn.execute(
+        f"""
+        SELECT DISTINCT d.name AS with_drug, i.severity, i.message, {SEVERITY_ORDER} AS rank
+        FROM my_medications m
+        JOIN bottles b ON b.id = m.bottle_id
+        JOIN drugs d ON d.id = b.drug_id
+        JOIN interactions i
+          ON i.drug_a_id = LEAST(%s, b.drug_id) AND i.drug_b_id = GREATEST(%s, b.drug_id)
+        WHERE m.user_id = %s AND m.active = 1
+        ORDER BY rank
+        """,
+        (drug_id, drug_id, user_id),
+    ).fetchall()
+    return [
+        {"with_drug": r["with_drug"], "severity": r["severity"], "message": r["message"]}
+        for r in rows
+    ]
+
+
 # ---------- Scan a tag ----------
 
 
@@ -126,10 +155,17 @@ def scan(nfc_code: str, user_id: int = Depends(get_current_user_id)):
         "SELECT id FROM my_medications WHERE user_id = %s AND bottle_id = %s AND active = 1",
         (user_id, bottle["bottle_id"]),
     ).fetchone()
+    # Warn before the user adds it, if it is risky with a drug they already take.
+    # (A drug is never risky with itself, so a bottle already in my list gives no warning.)
+    warnings = mix_warnings(conn, user_id, bottle["drug_id"])
     conn.close()
     # my_medication_id tells the app what to offer:
     # None -> "Add to my list", a number -> "Remove from my list".
-    return {"bottle": dict(bottle), "my_medication_id": mine["id"] if mine else None}
+    return {
+        "bottle": dict(bottle),
+        "my_medication_id": mine["id"] if mine else None,
+        "warnings": warnings,
+    }
 
 
 # ---------- My medications ----------
@@ -169,6 +205,9 @@ def add_my_medication(
         raise HTTPException(
             status_code=400, detail="This bottle is already in your list"
         )
+    # Check the mix BEFORE adding, so the drug is not compared with itself.
+    # We still add it: the user and their doctor decide, the app only warns.
+    warnings = mix_warnings(conn, user_id, bottle["drug_id"])
     # We save only bottle_id. The expiry date stays in the bottles table,
     # so it is stored in one place only.
     # RETURNING id gives back the id Postgres made for the new row.
@@ -179,7 +218,7 @@ def add_my_medication(
     add_history(conn, user_id, "added", bottle["drug_id"])
     conn.commit()
     conn.close()
-    return {"id": new["id"]}
+    return {"id": new["id"], "warnings": warnings}
 
 
 def get_my_medication(conn, medication_id: int, user_id: int):
@@ -269,3 +308,33 @@ def expiry_alerts(user_id: int = Depends(get_current_user_id)):
                 }
             )
     return alerts
+
+
+# ---------- Dangerous mix alerts (V2) ----------
+
+
+@app.get("/alerts/interactions")
+def interaction_alerts(user_id: int = Depends(get_current_user_id)):
+    conn = get_connection()
+    # "mine" = the drugs in my list. Join it twice to the interactions table
+    # to find every risky pair where BOTH drugs are mine.
+    rows = conn.execute(
+        f"""
+        WITH mine AS (
+            SELECT DISTINCT b.drug_id
+            FROM my_medications m
+            JOIN bottles b ON b.id = m.bottle_id
+            WHERE m.user_id = %s AND m.active = 1
+        )
+        SELECT da.name AS drug_a, db.name AS drug_b, i.severity, i.message
+        FROM interactions i
+        JOIN mine ma ON ma.drug_id = i.drug_a_id
+        JOIN mine mb ON mb.drug_id = i.drug_b_id
+        JOIN drugs da ON da.id = i.drug_a_id
+        JOIN drugs db ON db.id = i.drug_b_id
+        ORDER BY {SEVERITY_ORDER}
+        """,
+        (user_id,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]

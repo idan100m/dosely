@@ -75,6 +75,19 @@ def create_tables():
         drug_id INTEGER REFERENCES drugs(id),
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+
+    -- V2: pairs of drugs that are dangerous to take together.
+    -- Each pair is saved once, with the smaller id first (the CHECK makes sure),
+    -- so "A with B" and "B with A" can never both be in the table.
+    CREATE TABLE IF NOT EXISTS interactions (
+        id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        drug_a_id INTEGER NOT NULL REFERENCES drugs(id),
+        drug_b_id INTEGER NOT NULL REFERENCES drugs(id),
+        severity TEXT NOT NULL CHECK (severity IN ('high', 'medium', 'low')),
+        message TEXT NOT NULL,
+        CHECK (drug_a_id < drug_b_id),
+        UNIQUE (drug_a_id, drug_b_id)
+    );
     """)
     conn.commit()
     conn.close()
