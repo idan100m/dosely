@@ -12,7 +12,7 @@ load_dotenv()
 API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
 
 # ---------- Colors (all in one place, change them here) ----------
-# Two color sets. Pick one in .env with DOSELY_THEME=navy or DOSELY_THEME=sky.
+# Two color sets. Pick one in .env with APP_THEME=navy or APP_THEME=sky.
 THEMES = {
     "navy": {
         "background": "#1B2463",   # page behind everything
@@ -33,7 +33,7 @@ THEMES = {
         "text": "#2E3A40",
     },
 }
-COLORS = THEMES[os.environ.get("DOSELY_THEME", "navy")]
+COLORS = THEMES[os.environ.get("APP_THEME", "navy")]
 
 # Warnings keep their own colors in every theme, so they always stand out.
 RED, ORANGE, GREEN = ft.Colors.RED_700, ft.Colors.ORANGE_900, ft.Colors.GREEN_700
@@ -98,7 +98,7 @@ def make_theme():
 
 
 def main(page: ft.Page):
-    page.title = "Dosely"
+    page.title = "Trufati"
     page.theme_mode = ft.ThemeMode.LIGHT
     page.theme = make_theme()
     page.bgcolor = COLORS["background"]
@@ -166,7 +166,7 @@ def main(page: ft.Page):
 
     def logo():
         return ft.Row([ft.Image(src="logo.svg", width=40, height=40),
-                       ft.Text("Dosely", size=24, weight=ft.FontWeight.BOLD,
+                       ft.Text("Trufati", size=24, weight=ft.FontWeight.BOLD,
                                color=COLORS["header_text"])], tight=True)
 
     def badge(icon, color):
@@ -324,7 +324,7 @@ def main(page: ft.Page):
             subtitle.value = ("It takes less than a minute." if signup
                               else "Log in to see your medicines.")
             main_button.content = "Sign up" if signup else "Log in"
-            question.value = "Already have an account?" if signup else "New to Dosely?"
+            question.value = "Already have an account?" if signup else "New to Trufati?"
             switch_button.content = "Log in" if signup else "Create an account"
             page.update()
 
@@ -374,7 +374,7 @@ def main(page: ft.Page):
             feature(ft.Icons.NFC, "Scan to add",
                     "The tag on the bottle fills in the medicine and its expiry date."),
             feature(ft.Icons.ALARM, "Reminders",
-                    "A pop-up when it is time for a dose, while Dosely is open."),
+                    "A pop-up when it is time for a dose, while Trufati is open."),
             feature(ft.Icons.WARNING_AMBER_ROUNDED, "Warnings",
                     "See what expires soon, and some risky mixes."),
         ], spacing=16)
@@ -388,7 +388,7 @@ def main(page: ft.Page):
         )
         footer = ft.Row([
             ft.Text("Demo project, not medical advice.", size=13, color=COLORS["header_soft"]),
-            ft.TextButton("See the code on GitHub", url="https://github.com/idan100m/dosely",
+            ft.TextButton("See the code on GitHub", url="https://github.com/idan100m/trufati",
                           style=ft.ButtonStyle(color=COLORS["header_text"])),
         ], alignment=ft.MainAxisAlignment.CENTER, wrap=True)
 
@@ -726,7 +726,7 @@ def main(page: ft.Page):
                               "No risky mixes found, and nothing expires soon."))
         # The search has many drugs, but we know only a few risky pairs. Say so,
         # so that nobody thinks "no warning" means "safe".
-        rows.append(soft_text("Dosely knows only a few risky mixes. "
+        rows.append(soft_text("Trufati knows only a few risky mixes. "
                               "Always ask a doctor or pharmacist."))
         show("Alerts", *rows, menu="Alerts")
 

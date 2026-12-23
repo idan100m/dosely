@@ -47,7 +47,7 @@ LOGIN_WAIT_SECONDS = 15 * 60
 # The biggest number a Postgres INTEGER can hold, so no row can have a bigger id.
 MAX_ID = 2_147_483_647
 
-app = FastAPI(title="Dosely")
+app = FastAPI(title="Trufati")
 create_tables()
 redis_client = get_redis()
 
