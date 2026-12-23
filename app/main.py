@@ -1,6 +1,7 @@
 import asyncio
 import os
 from datetime import date, datetime, timedelta
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import flet as ft
@@ -226,12 +227,12 @@ def main(page: ft.Page):
             today = []
 
         search = ft.TextField(
-            hint_text="Search my meds...", prefix_icon=ft.Icons.SEARCH,
+            hint_text="Search a medicine, like Acamol", prefix_icon=ft.Icons.SEARCH,
             border_radius=14, filled=True, expand=True,
             fill_color=ft.Colors.with_opacity(0.15, ft.Colors.WHITE),
             border_color=ft.Colors.TRANSPARENT, color=COLORS["header_text"],
             hint_style=ft.TextStyle(color=COLORS["header_soft"]),
-            on_submit=lambda e: show_my_meds(e.control.value),
+            on_submit=lambda e: show_find(e.control.value),
         )
         if today:
             strip = ft.Row([reminder_card(r) for r in today], scroll=ft.ScrollMode.AUTO)
@@ -257,12 +258,10 @@ def main(page: ft.Page):
 
     # ---------- My medications ----------
 
-    def show_my_meds(search_text=""):
+    def show_my_meds():
         ok, meds = call("GET", "/my-medications")
         if not ok:
             return message(meds)
-        if search_text:
-            meds = [m for m in meds if search_text.strip().lower() in m["name"].lower()]
 
         def take(med_id):
             ok, data = call("POST", f"/my-medications/{med_id}/take")
@@ -297,9 +296,61 @@ def main(page: ft.Page):
                                       on_click=lambda e, i=med["id"], f=pills_field: set_pills(i, f))]),
             ])))
         if not cards:
-            empty = "No drug with that name." if search_text else "Your list is empty. Scan a tag to add a drug."
-            cards.append(ft.Text(empty))
-        show(f"Hi {state['name']}, your medications", *cards)
+            cards.append(ft.Text("Your list is empty. Search for a medicine or scan a tag to add one."))
+        show(f"Hi {state['name']}, your medications",
+             ft.Button("Find a medicine", icon=ft.Icons.SEARCH, on_click=lambda e: show_find()),
+             *cards)
+
+    # ---------- Find a medicine ----------
+
+    def show_find(search_text=""):
+        # quote: make the text safe inside an address (spaces, Hebrew letters, "&").
+        ok, drugs = call("GET", f"/drugs?search={quote(search_text)}")
+        if not ok:
+            return message(drugs)
+        search = ft.TextField(label="Medicine name", value=search_text, expand=True,
+                              on_submit=lambda e: show_find(e.control.value))
+        rows = [ft.Row([search, ft.Button("Search", on_click=lambda e: show_find(search.value))])]
+        for drug in drugs:
+            names = f"Also called: {', '.join(drug['other_names'])}\n" if drug["other_names"] else ""
+            rows.append(ft.ListTile(
+                title=ft.Text(f"{drug['name']} {drug['strength'] or ''}"),
+                subtitle=ft.Text(f"{names}{drug['instructions'] or ''}"),
+                trailing=ft.Button("Add", on_click=lambda e, d=drug: show_add_found(d)),
+            ))
+        if not drugs:
+            rows.append(ft.Text("No medicine with that name. Check the spelling, "
+                                "or try the active ingredient written on the box."))
+        show("Find a medicine", *rows)
+
+    def show_add_found(drug):
+        expiry = ft.TextField(label="Expiry date, like 2027-05-31")
+        dose = ft.TextField(label="My dose (optional)")
+        pills = ft.TextField(label="Pills in the box (optional)")
+
+        def do_add(e):
+            try:
+                date.fromisoformat(expiry.value.strip())
+            except ValueError:
+                return message("Type the date like 2027-05-31 (year-month-day)")
+            count = pills.value.strip()
+            if count and not count.isdigit():
+                return message("Pills must be a number, like 30")
+            ok, data = call("POST", "/my-medications/from-search",
+                            {"drug_id": drug["id"], "expiry_date": expiry.value.strip(),
+                             "dose": dose.value or None,
+                             "pills_left": int(count) if count else None})
+            if not ok:
+                return message(data)
+            if data["warnings"]:
+                message(f"{drug['name']} added. Check the risky mix in Alerts.")
+            else:
+                message(f"{drug['name']} added to your list")
+            go_home()
+
+        show(f"Add {drug['name']}", ft.Text(drug["instructions"] or ""), expiry, dose, pills,
+             ft.Row([ft.Button("Add to my list", on_click=do_add),
+                     ft.TextButton("Back", on_click=lambda e: show_find(drug["name"]))]))
 
     # ---------- Scan a tag ----------
 
@@ -378,7 +429,11 @@ def main(page: ft.Page):
                 text, color = f"{a['name']}: expires in {a['days_left']} days", ft.Colors.ORANGE
             rows.append(ft.Text(text, color=color, size=16))
         if not rows:
-            rows.append(ft.Text("No risky mixes, and nothing expires soon."))
+            rows.append(ft.Text("No risky mixes found, and nothing expires soon."))
+        # The search has many drugs, but we know only a few risky pairs. Say so,
+        # so that nobody thinks "no warning" means "safe".
+        rows.append(ft.Text("Dosely knows only a few risky mixes. "
+                            "Always ask a doctor or pharmacist.", color=COLORS["icon"]))
         show("Alerts", *rows)
 
     # ---------- Shopping list (V2) ----------

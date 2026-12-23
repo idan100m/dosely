@@ -51,6 +51,20 @@ class Drug(Base):
     strength: Mapped[str | None]
     instructions: Mapped[str | None]
 
+    # Not a column. drug.other_names is the list of this drug's DrugName rows.
+    other_names: Mapped[list["DrugName"]] = relationship(order_by="DrugName.id")
+
+
+class DrugName(Base):
+    # The other names of a drug: brand names like Acamol, and Hebrew names.
+    # One drug can have many names, so they get their own table.
+    __tablename__ = "drug_names"
+    __table_args__ = (UniqueConstraint("drug_id", "name"),)
+
+    id: Mapped[int] = id_column()
+    drug_id: Mapped[int] = mapped_column(ForeignKey("drugs.id"))
+    name: Mapped[str]
+
 
 class Bottle(Base):
     # One row per real bottle. The NFC tag is on the bottle,

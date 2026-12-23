@@ -1,9 +1,11 @@
+import csv
 from datetime import date, timedelta
+from pathlib import Path
 
 from sqlalchemy import select
 
-from server.database import SessionLocal, create_tables
-from server.models import Bottle, Drug, Interaction
+from server.database import SessionLocal, create_tables, wait_for_setup_lock
+from server.models import Bottle, Drug, DrugName, Interaction
 
 # Demo drugs: (name, strength, instructions)
 DRUGS = [
@@ -43,10 +45,46 @@ INTERACTIONS = [
      "Taking paracetamol every day for many days can make warfarin stronger. Ask your doctor."),
 ]
 
+# Common medicines for the search, one per line. The file's columns:
+# name (the active ingredient), used_for, other_names (split by "|"),
+# registration (one brand's number in Israel's Ministry of Health drug registry,
+# so anybody can check the line there: https://registries.health.gov.il/Medicines).
+# used_for is a short version of the registry's text. The international names,
+# like Tylenol, were checked in RxNorm, the US National Library of Medicine's list.
+MEDICINES_FILE = Path(__file__).parent / "medicines.csv"
+
+
+def seed_medicines(db):
+    # Read what is already saved with two queries, not one query per medicine:
+    # the online database is on another computer, so every query costs time.
+    drugs = {drug.name: drug for drug in db.scalars(select(Drug))}
+    saved_names = {(row.drug_id, row.name) for row in db.scalars(select(DrugName))}
+
+    with open(MEDICINES_FILE, encoding="utf-8", newline="") as file:
+        medicines = list(csv.DictReader(file))
+    for medicine in medicines:
+        if medicine["name"] not in drugs:
+            drug = Drug(
+                name=medicine["name"],
+                instructions=f"Used for: {medicine['used_for']}. "
+                             "Follow the leaflet or your doctor.",
+            )
+            db.add(drug)
+            drugs[drug.name] = drug
+    db.flush()  # the new drugs get their ids
+
+    for medicine in medicines:
+        drug_id = drugs[medicine["name"]].id
+        for name in medicine["other_names"].split("|"):
+            if name and (drug_id, name) not in saved_names:
+                db.add(DrugName(drug_id=drug_id, name=name))
+
+
 def seed():
     # Every "is None" check below skips a row that is already there,
     # so running the script twice does not make duplicates.
     with SessionLocal() as db:
+        wait_for_setup_lock(db)
         drugs = {}  # drug name -> Drug object
         for name, strength, instructions in DRUGS:
             drug = db.scalar(select(Drug).where(Drug.name == name))
@@ -71,9 +109,11 @@ def seed():
             if db.scalar(pair) is None:
                 db.add(Interaction(drug_a_id=id_a, drug_b_id=id_b,
                                    severity=severity, message=message))
+
+        seed_medicines(db)
         db.commit()
 
 if __name__ == "__main__":
     create_tables()
     seed()
-    print("Demo drugs, bottles and interactions added!")
+    print("Medicines, demo bottles and interactions added!")

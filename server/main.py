@@ -2,15 +2,16 @@ import hashlib
 import json
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated
+from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
-from sqlalchemy import and_, any_, case, func, select, update
+from sqlalchemy import and_, any_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, selectinload
 
 from server.cache import CACHE_SECONDS, get_redis
 from server.database import create_tables, get_db
@@ -19,6 +20,7 @@ from server.models import (
     DailyLog,
     DoseTaken,
     Drug,
+    DrugName,
     History,
     Interaction,
     MyMedication,
@@ -67,6 +69,13 @@ class AddMedicationData(BaseModel):
     nfc_code: str
     dose: str | None = None  # optional, e.g. "1 tablet"
     pills_left: int | None = Field(default=None, ge=0)  # V2, optional, e.g. 30
+
+
+class AddFoundDrugData(BaseModel):
+    drug_id: int
+    expiry_date: date  # printed on the box. Pydantic refuses a date like 2027-13-01
+    dose: str | None = None
+    pills_left: int | None = Field(default=None, ge=0)
 
 
 class PillsData(BaseModel):
@@ -268,6 +277,38 @@ def scan(
     }
 
 
+# ---------- Search for a medicine ----------
+
+
+@app.get("/drugs")
+def search_drugs(
+    search: str = "", user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    # Look in the drug's own name and in its other names, so "Acamol" finds Paracetamol.
+    # icontains = "contains", ignoring big and small letters (ILIKE in Postgres).
+    # autoescape: a % or _ that the user typed is a normal character, not a wildcard.
+    text = search.strip()
+    drugs = db.scalars(
+        select(Drug)
+        .where(or_(
+            Drug.name.icontains(text, autoescape=True),
+            Drug.other_names.any(DrugName.name.icontains(text, autoescape=True)),
+        ))
+        .order_by(Drug.name)
+        # Load all the other names with one extra query, not one query per drug.
+        .options(selectinload(Drug.other_names))
+    )
+    return [
+        {
+            "id": drug.id, "name": drug.name, "strength": drug.strength,
+            "instructions": drug.instructions,
+            "other_names": [other.name for other in drug.other_names],
+        }
+        for drug in drugs
+    ]
+
+
 # ---------- My medications ----------
 
 
@@ -317,6 +358,44 @@ def add_my_medication(
     db.add(new)
     add_history(db, user_id, "added", bottle["drug_id"])
     # Both rows are saved together. After this, new.id is the id Postgres made.
+    db.commit()
+    return {"id": new.id, "warnings": warnings}
+
+
+@app.post("/my-medications/from-search", status_code=201)
+def add_found_drug(
+    data: AddFoundDrugData, user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    # For a box without an NFC tag: the user found the drug in the search
+    # and typed the expiry date from the box.
+    check_id(data.drug_id, "Drug not found")
+    if db.get(Drug, data.drug_id) is None:
+        raise HTTPException(status_code=404, detail="Drug not found")
+    already = db.scalar(
+        select(MyMedication.id)
+        .join(MyMedication.bottle)
+        .where(
+            MyMedication.user_id == user_id,
+            MyMedication.active == 1,
+            Bottle.drug_id == data.drug_id,
+            Bottle.expiry_date == data.expiry_date,
+        )
+        .limit(1)
+    )
+    if already is not None:
+        raise HTTPException(
+            status_code=400, detail="This medicine with this date is already in your list"
+        )
+    warnings = mix_warnings(db, user_id, data.drug_id)
+    # Every medicine in a list needs a bottle. This one has no tag,
+    # so give it a random code that nobody can guess and scan.
+    bottle = Bottle(nfc_code=f"NO-TAG-{uuid4()}", drug_id=data.drug_id,
+                    expiry_date=data.expiry_date)
+    new = MyMedication(user_id=user_id, bottle=bottle,
+                       dose=data.dose, pills_left=data.pills_left)
+    db.add(new)  # SQLAlchemy saves the bottle too, and first
+    add_history(db, user_id, "added", data.drug_id)
     db.commit()
     return {"id": new.id, "warnings": warnings}
 
