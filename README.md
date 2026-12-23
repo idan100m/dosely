@@ -2,20 +2,28 @@
 
 *Trufati (תרופתי) is Hebrew for "my medicine".*
 
-A medication tracker, built fully in Python.
-Scan the NFC tag on a medicine bottle and the drug, with that bottle's expiry date, is added to your personal list. You only type your dose.
-Then tap "I took it", see your history, and get alerts before a drug expires.
+**Live demo: [trufati.onrender.com](https://trufati.onrender.com)**
+(It runs on a free server that sleeps when nobody uses it, so the first visit can take about a minute.)
 
-**Version 1** = accounts and login, scan to add/remove a drug, "I took it", history, expiry alerts.
-(In V1 you "scan" by typing the tag code, for example `NFC-001`.)
+A medication tracker, built fully in Python: a FastAPI server with PostgreSQL and Redis, and a web app on top of it.
+Add your medicines, tap "I took it", and see what expires soon, what is running low and which mixes are risky.
 
-**Version 2** = dangerous mix warnings, pills left and a shopping list, reminders with a pop-up, a daily log, and a new home screen.
+![The home screen on a computer](docs/screenshots/home-computer.png)
 
-**Medicine search** = find 120 common medicines by active ingredient, brand name or Hebrew name ("Tylenol", "Acamol" and "אקמול" all find Paracetamol), and add one without a tag by picking the expiry date in a calendar.
+## What it does
 
-| Login | My meds | Scan | Alerts | History |
+- **Medicine search:** find 120 common medicines by active ingredient, brand name or Hebrew name ("Tylenol", "Acamol" and "אקמול" all find Paracetamol), and add one by picking its expiry date in a calendar.
+- **Tag codes:** every demo bottle has a tag code. The code fills in the medicine and that bottle's expiry date. For now you type the code (for example `NFC-001`). Reading a real NFC tag with the phone is not built yet.
+- **Warnings:** risky mixes, and medicines that expire within 30 days.
+- **Pills left and a shopping list:** low or expiring medicines are added to the list by themselves.
+- **Reminders and a daily log:** a pop-up when it is time for a dose (while the app is open), and a mood and a note for each day.
+- **Accounts and history:** each user sees only their own medicines, and everything they did.
+
+| Search | My meds | Scan | Alerts | Reminders |
 |---|---|---|---|---|
-| ![](docs/screenshots/login.png) | ![](docs/screenshots/my-meds.png) | ![](docs/screenshots/scan.png) | ![](docs/screenshots/alerts.png) | ![](docs/screenshots/history.png) |
+| ![](docs/screenshots/search.png) | ![](docs/screenshots/my-meds.png) | ![](docs/screenshots/scan.png) | ![](docs/screenshots/alerts.png) | ![](docs/screenshots/reminders.png) |
+
+To try it, sign up, add `NFC-006`, and then scan `NFC-007` to see a mix warning. It is a demo, so please don't use it for your real medicines.
 
 ## Built with
 
@@ -24,7 +32,8 @@ Then tap "I took it", see your history, and get alerts before a drug expires.
 - **Docker Compose** runs Postgres, Redis and the API together
 - Passwords hashed with **Argon2** (`pwdlib`), login with **JWT** tokens (`pyjwt`)
 - **Flet** app (Python UI) that talks to the server with `httpx`
-- Tests with **pytest**
+- Tests with **pytest**, run by **GitHub Actions** on every pull request
+- Online on **Render**, with the database on **Neon**
 
 ## How to run it
 
@@ -91,25 +100,25 @@ The database is still called `dosely`, the project's first name.
 | GET | `/my-medications` | yes | My active drugs, with last time taken |
 | GET | `/drugs?search=acamol` | yes | Search the medicines by any of their names. Empty search: all of them |
 | POST | `/my-medications/from-search` | yes | Add a medicine I found in the search (I send its expiry date) |
-| POST | `/my-medications` | yes | Add a scanned bottle to my list (I send my dose, and in V2 how many pills are in it) |
+| POST | `/my-medications` | yes | Add a scanned bottle to my list (I send my dose and how many pills are in it) |
 | DELETE | `/my-medications/{id}` | yes | Remove a drug from my list |
-| POST | `/my-medications/{id}/take` | yes | "I took it" (V2: one pill less) |
-| PUT | `/my-medications/{id}/pills` | yes | V2: set how many pills are left (after counting or a refill) |
+| POST | `/my-medications/{id}/take` | yes | "I took it" (one pill less) |
+| PUT | `/my-medications/{id}/pills` | yes | Set how many pills are left (after counting or a refill) |
 | GET | `/history` | yes | Everything I did, newest first |
 | GET | `/alerts/expiry` | yes | My drugs that expire within 30 days, or already expired |
-| GET | `/alerts/interactions` | yes | V2: risky drug pairs in my list, most dangerous first |
-| GET | `/shopping-list` | yes | V2: my drugs with 7 pills or fewer, or expiring within 30 days, plus what I typed in |
-| POST | `/shopping-list` | yes | V2: add something to buy |
-| DELETE | `/shopping-list/{id}` | yes | V2: "Bought it", remove a typed-in item |
-| GET | `/reminders` | yes | V2: all my reminders |
-| POST | `/reminders` | yes | V2: add a reminder (drug, time like `08:00`, week days) |
-| DELETE | `/reminders/{id}` | yes | V2: remove a reminder |
-| GET | `/reminders/today?tz=Asia/Jerusalem` | yes | V2: today's reminders, each taken, due or upcoming |
-| GET | `/reminders/due?tz=Asia/Jerusalem` | yes | V2: only the due ones. The app asks this every minute and shows a pop-up |
-| GET | `/daily-log/{day}?tz=Asia/Jerusalem` | yes | V2: one day: my mood, my note, and each reminder taken or missed |
-| PUT | `/daily-log/{day}` | yes | V2: save the day's mood (1-5) and note |
+| GET | `/alerts/interactions` | yes | Risky drug pairs in my list, most dangerous first |
+| GET | `/shopping-list` | yes | My drugs with 7 pills or fewer, or expiring within 30 days, plus what I typed in |
+| POST | `/shopping-list` | yes | Add something to buy |
+| DELETE | `/shopping-list/{id}` | yes | "Bought it", remove a typed-in item |
+| GET | `/reminders` | yes | All my reminders |
+| POST | `/reminders` | yes | Add a reminder (drug, time like `08:00`, week days) |
+| DELETE | `/reminders/{id}` | yes | Remove a reminder |
+| GET | `/reminders/today?tz=Asia/Jerusalem` | yes | Today's reminders, each taken, due or upcoming |
+| GET | `/reminders/due?tz=Asia/Jerusalem` | yes | Only the due ones. The app asks this every minute and shows a pop-up |
+| GET | `/daily-log/{day}?tz=Asia/Jerusalem` | yes | One day: my mood, my note, and each reminder taken or missed |
+| PUT | `/daily-log/{day}` | yes | Save the day's mood (1-5) and note |
 
-**V2 dangerous mix warnings:** `/scan` and `POST /my-medications` also return `warnings`: the drugs in my list that are risky with this one.
+**Dangerous mix warnings:** `/scan` and `POST /my-medications` also return `warnings`: the drugs in my list that are risky with this one.
 The demo pairs are in `server/seed.py` (try NFC-006 Aspirin and NFC-007 Warfarin). They are a small demo list, not medical advice.
 
 **Where the medicine list comes from:** the names and uses in `server/medicines.csv` come from [Israel's Ministry of Health drug registry](https://registries.health.gov.il/Medicines). Each line has a registration number, so it can be checked there. International names were checked in [RxNorm](https://www.nlm.nih.gov/research/umls/rxnorm/).
