@@ -8,6 +8,7 @@ cffi==2.1.1
 click==8.5.1
 fastapi==0.165.0
 flet==1.1.4
+flet-web==1.1.4
 h11==0.16.0
 httpcore==1.0.9
 httpx==0.29.0

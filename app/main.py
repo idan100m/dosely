@@ -1,6 +1,7 @@
+import asyncio
 import os
-import time
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import flet as ft
 import httpx
@@ -51,6 +52,19 @@ def local_timezone() -> str:
 TIMEZONE = local_timezone()
 
 
+def pick_timezone(page: ft.Page) -> str:
+    # On the web this code runs on a server, maybe in another country, so web.py
+    # puts the visitor's time zone in the address: /?tz=Asia/Jerusalem
+    if not page.web:
+        return TIMEZONE
+    try:
+        tz = page.query.get("tz")
+        ZoneInfo(tz)  # fails if there is no such time zone
+        return tz
+    except Exception:
+        return TIMEZONE
+
+
 def soft_shadow():
     # A light shadow under tiles and boxes, so they look raised.
     return ft.BoxShadow(blur_radius=14, spread_radius=0, offset=ft.Offset(0, 4),
@@ -77,7 +91,15 @@ def main(page: ft.Page):
     page.scroll = ft.ScrollMode.AUTO
 
     # The login token lives here while the app is open.
-    state = {"token": None, "name": ""}
+    # "online" and "closed" tell the reminder check if anybody is still looking.
+    state = {"token": None, "name": "", "online": True, "closed": False}
+
+    timezone = pick_timezone(page)
+    zone = ZoneInfo(timezone)
+
+    def now():
+        # The time where the user is, not where the server is.
+        return datetime.now(zone)
 
     # ---------- Helpers ----------
 
@@ -87,7 +109,8 @@ def main(page: ft.Page):
         if state["token"]:
             headers["Authorization"] = f"Bearer {state['token']}"
         try:
-            response = httpx.request(method, API_URL + path, json=json, headers=headers)
+            response = httpx.request(method, API_URL + path, json=json, headers=headers,
+                                     timeout=30)  # a small free server can be slow
         except httpx.HTTPError:
             return False, "Can't reach the server. Is it running?"
         if response.status_code == 401 and state["token"]:
@@ -161,7 +184,7 @@ def main(page: ft.Page):
         show_home()
 
     def greeting():
-        hour = datetime.now().hour
+        hour = now().hour
         if hour < 12:
             return "GOOD MORNING,"
         if hour < 18:
@@ -198,7 +221,7 @@ def main(page: ft.Page):
         )
 
     def show_home():
-        ok, today = call("GET", f"/reminders/today?tz={TIMEZONE}")
+        ok, today = call("GET", f"/reminders/today?tz={timezone}")
         if not ok:
             today = []
 
@@ -404,7 +427,7 @@ def main(page: ft.Page):
         show_reminders()
 
     def show_reminders():
-        ok, today = call("GET", f"/reminders/today?tz={TIMEZONE}")
+        ok, today = call("GET", f"/reminders/today?tz={timezone}")
         if not ok:
             return message(today)
         ok, reminders = call("GET", "/reminders")
@@ -470,20 +493,21 @@ def main(page: ft.Page):
                  drug, at, ft.Button("Add reminder", on_click=do_add)]
         show("Reminders", *rows)
 
-    def reminder_loop():
+    async def reminder_loop():
         # Runs in the background: every minute, ask the server what is due,
         # and show a pop-up once for each reminder.
         shown = set()  # (day, reminder id) we already showed
-        while True:
-            if state["token"]:
-                ok, due = call("GET", f"/reminders/due?tz={TIMEZONE}")
+        while not state["closed"]:
+            if state["token"] and state["online"]:
+                # to_thread: wait for the answer without blocking the app.
+                ok, due = await asyncio.to_thread(call, "GET", f"/reminders/due?tz={timezone}")
                 if ok:
                     for r in due:
-                        key = (date.today(), r["id"])
+                        key = (now().date(), r["id"])
                         if key not in shown:
                             shown.add(key)
                             show_reminder_popup(r)
-            time.sleep(60)
+            await asyncio.sleep(60)
 
     def show_reminder_popup(r):
         def took(e):
@@ -506,8 +530,8 @@ def main(page: ft.Page):
                   ft.Icons.SENTIMENT_VERY_SATISFIED]
 
     def show_daily_log(day=None):
-        day = day or date.today()
-        ok, log = call("GET", f"/daily-log/{day.isoformat()}?tz={TIMEZONE}")
+        day = day or now().date()
+        ok, log = call("GET", f"/daily-log/{day.isoformat()}?tz={timezone}")
         if not ok:
             return message(log)
         picked = {"mood": log["mood"]}
@@ -597,8 +621,14 @@ def main(page: ft.Page):
         on_change=lambda e: screens[e.control.selected_index](),
     )
 
-    page.run_thread(reminder_loop)
+    # When the browser tab closes, stop checking reminders, so it doesn't run forever.
+    page.on_disconnect = lambda e: state.update(online=False)
+    page.on_connect = lambda e: state.update(online=True)
+    page.on_close = lambda e: state.update(closed=True)
+
+    page.run_task(reminder_loop)
     show_login()
 
 
-ft.run(main)
+if __name__ == "__main__":  # not when web.py imports this file
+    ft.run(main)

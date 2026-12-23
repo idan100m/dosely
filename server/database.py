@@ -15,6 +15,8 @@ DB_PORT = os.environ.get("POSTGRES_PORT", "5432")
 DB_NAME = os.environ.get("POSTGRES_DB", "dosely")
 DB_USER = os.environ.get("POSTGRES_USER", "dosely")
 DB_PASSWORD = os.environ.get("POSTGRES_PASSWORD")
+# "prefer" = use encryption if Postgres offers it. Online we set "require".
+DB_SSLMODE = os.environ.get("POSTGRES_SSLMODE", "prefer")
 
 # The engine knows how to reach Postgres. It keeps a few connections open
 # and reuses them (a "connection pool"), which is faster than a new one each time.
@@ -31,7 +33,7 @@ engine = create_engine(
     pool_pre_ping=True,
     # V2: save and read times in UTC, so reminders can be shown
     # in each user's own time zone.
-    connect_args={"options": "-c timezone=UTC"},
+    connect_args={"options": "-c timezone=UTC", "sslmode": DB_SSLMODE},
 )
 
 # SessionLocal() opens a session: our "conversation" with the database.
