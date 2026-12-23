@@ -24,6 +24,9 @@ def get_connection():
         user=DB_USER,
         password=DB_PASSWORD,
         row_factory=dict_row,
+        # V2: save and read times in UTC, so reminders can be shown
+        # in each user's own time zone.
+        options="-c timezone=UTC",
     )
 
 
@@ -101,6 +104,17 @@ def create_tables():
         user_id INTEGER NOT NULL REFERENCES users(id),
         item TEXT NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- V2: "remind me to take this drug at 08:00 on these days".
+    -- days holds week days as numbers: 0 = Monday ... 6 = Sunday.
+    -- The CHECK makes sure only 0-6 can be saved (<@ means "is inside").
+    CREATE TABLE IF NOT EXISTS reminders (
+        id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        my_medication_id INTEGER NOT NULL REFERENCES my_medications(id),
+        time TIME NOT NULL,
+        days INTEGER[] NOT NULL DEFAULT '{0,1,2,3,4,5,6}',
+        CHECK (days <@ ARRAY[0,1,2,3,4,5,6] AND cardinality(days) > 0)
     );
     """)
     conn.commit()

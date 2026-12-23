@@ -62,3 +62,11 @@ Table shopping_list {
   item varchar
   created_at datetime
 }
+
+// V2: "remind me at 08:00 on these days" (0 = Monday ... 6 = Sunday)
+Table reminders {
+  id integer [pk, increment]
+  my_medication_id integer [ref: > my_medications.id]
+  time time
+  days "integer[]"
+}

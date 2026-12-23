@@ -1,5 +1,7 @@
 import json
-from datetime import date
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Annotated
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException
@@ -18,6 +20,8 @@ from server.security import (
 EXPIRY_ALERT_DAYS = 30
 # V2: a drug goes on the shopping list when this many pills or fewer are left.
 LOW_PILLS = 7
+# V2: a dose taken up to this many minutes before a reminder still counts for it.
+EARLY_MINUTES = 60
 
 app = FastAPI(title="Dosely")
 create_tables()
@@ -49,6 +53,16 @@ class PillsData(BaseModel):
 
 class ShoppingItemData(BaseModel):
     item: str = Field(min_length=1)
+
+
+# A week day: 0 = Monday ... 6 = Sunday.
+WeekDay = Annotated[int, Field(ge=0, le=6)]
+
+
+class ReminderData(BaseModel):
+    my_medication_id: int
+    time: time  # Pydantic turns "08:00" into a time object, and refuses "25:00"
+    days: list[WeekDay] = Field(default=[0, 1, 2, 3, 4, 5, 6], min_length=1)
 
 
 # ---------- Small helper ----------
@@ -439,3 +453,176 @@ def remove_shopping_item(item_id: int, user_id: int = Depends(get_current_user_i
     if deleted is None:
         raise HTTPException(status_code=404, detail="Item not found")
     return {"message": "Removed"}
+
+
+# ---------- Reminders (V2) ----------
+
+
+def get_zone(tz: str) -> ZoneInfo:
+    # tz is a name like "Asia/Jerusalem". The app sends it, so the server
+    # knows what "08:00" means for this user.
+    try:
+        return ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise HTTPException(status_code=400, detail="Unknown time zone")
+
+
+def utc_naive(local: datetime, zone: ZoneInfo) -> datetime:
+    # Local time -> UTC, without the zone attached, like the TIMESTAMP columns.
+    return local.replace(tzinfo=zone).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def local_naive(utc: datetime, zone: ZoneInfo) -> datetime:
+    # UTC from the database -> the user's local time.
+    return utc.replace(tzinfo=timezone.utc).astimezone(zone).replace(tzinfo=None)
+
+
+def reminders_for_day(conn, user_id: int, day: date, zone: ZoneInfo, now: datetime):
+    """Every reminder for one day, each with a status:
+    taken, due (time passed, not taken yet), upcoming, or missed (a past day)."""
+    reminders = conn.execute(
+        """
+        SELECT r.id, r.time, r.my_medication_id, d.name, m.dose
+        FROM reminders r
+        JOIN my_medications m ON m.id = r.my_medication_id
+        JOIN bottles b ON b.id = m.bottle_id
+        JOIN drugs d ON d.id = b.drug_id
+        WHERE m.user_id = %s AND m.active = 1 AND %s = ANY(r.days)
+        ORDER BY r.time, r.id
+        """,
+        (user_id, day.weekday()),
+    ).fetchall()
+
+    # The doses taken on this day (from local midnight to the next midnight).
+    start = datetime.combine(day, time.min)
+    end = start + timedelta(days=1)
+    doses = conn.execute(
+        """
+        SELECT dt.my_medication_id, dt.taken_at
+        FROM doses_taken dt
+        JOIN my_medications m ON m.id = dt.my_medication_id
+        WHERE m.user_id = %s AND dt.taken_at >= %s AND dt.taken_at < %s
+        """,
+        (user_id, utc_naive(start, zone), utc_naive(end, zone)),
+    ).fetchall()
+    taken_times = {}  # my_medication_id -> local times the user took it
+    for dose in doses:
+        taken_times.setdefault(dose["my_medication_id"], []).append(
+            local_naive(dose["taken_at"], zone)
+        )
+
+    # Which dose belongs to which reminder? Each reminder owns the time from
+    # EARLY_MINUTES before it until EARLY_MINUTES before the next reminder of the
+    # same drug. The first one starts at midnight, the last one ends at midnight.
+    # So taking the morning pill at 07:30 never counts for the evening reminder.
+    early = timedelta(minutes=EARLY_MINUTES)
+    result = []
+    for r in reminders:
+        same_drug = [x for x in reminders if x["my_medication_id"] == r["my_medication_id"]]
+        i = same_drug.index(r)
+        reminder_at = datetime.combine(day, r["time"])
+        window_start = start if i == 0 else reminder_at - early
+        if i + 1 < len(same_drug):
+            window_end = datetime.combine(day, same_drug[i + 1]["time"]) - early
+        else:
+            window_end = end
+        taken = [t for t in taken_times.get(r["my_medication_id"], [])
+                 if window_start <= t < window_end]
+
+        if taken:
+            status = "taken"
+        elif reminder_at > now:
+            status = "upcoming"
+        elif day < now.date():
+            status = "missed"
+        else:
+            status = "due"
+        result.append({
+            "id": r["id"], "my_medication_id": r["my_medication_id"], "name": r["name"],
+            "dose": r["dose"], "time": r["time"], "status": status,
+            "taken_at": min(taken) if taken else None,
+        })
+    return result
+
+
+def local_now(zone: ZoneInfo, now: datetime | None) -> datetime:
+    # "now" can be sent by the tests, to try any time of day.
+    # The app leaves it out, and the server uses the real time.
+    if now is None:
+        return datetime.now(zone).replace(tzinfo=None)
+    return now.replace(tzinfo=None)
+
+
+@app.get("/reminders")
+def list_reminders(user_id: int = Depends(get_current_user_id)):
+    conn = get_connection()
+    rows = conn.execute(
+        """
+        SELECT r.id, r.my_medication_id, r.time, r.days, d.name
+        FROM reminders r
+        JOIN my_medications m ON m.id = r.my_medication_id
+        JOIN bottles b ON b.id = m.bottle_id
+        JOIN drugs d ON d.id = b.drug_id
+        WHERE m.user_id = %s AND m.active = 1
+        ORDER BY r.time
+        """,
+        (user_id,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+@app.post("/reminders", status_code=201)
+def add_reminder(data: ReminderData, user_id: int = Depends(get_current_user_id)):
+    conn = get_connection()
+    get_my_medication(conn, data.my_medication_id, user_id)  # 404 if it is not mine
+    days = sorted(set(data.days))  # [0, 0, 2] -> [0, 2]
+    new = conn.execute(
+        "INSERT INTO reminders (my_medication_id, time, days) VALUES (%s, %s, %s) RETURNING id",
+        (data.my_medication_id, data.time, days),
+    ).fetchone()
+    conn.commit()
+    conn.close()
+    return {"id": new["id"]}
+
+
+@app.delete("/reminders/{reminder_id}")
+def remove_reminder(reminder_id: int, user_id: int = Depends(get_current_user_id)):
+    conn = get_connection()
+    # DELETE ... USING joins another table, so only the owner's reminder is deleted.
+    deleted = conn.execute(
+        """
+        DELETE FROM reminders r
+        USING my_medications m
+        WHERE r.id = %s AND m.id = r.my_medication_id AND m.user_id = %s
+        RETURNING r.id
+        """,
+        (reminder_id, user_id),
+    ).fetchone()
+    conn.commit()
+    conn.close()
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="Reminder not found")
+    return {"message": "Removed"}
+
+
+@app.get("/reminders/today")
+def reminders_today(
+    tz: str = "UTC", now: datetime | None = None,
+    user_id: int = Depends(get_current_user_id),
+):
+    zone = get_zone(tz)
+    today_now = local_now(zone, now)
+    conn = get_connection()
+    result = reminders_for_day(conn, user_id, today_now.date(), zone, today_now)
+    conn.close()
+    return result
+
+
+@app.get("/reminders/due")
+def reminders_due(
+    tz: str = "UTC", now: datetime | None = None,
+    user_id: int = Depends(get_current_user_id),
+):
+    # The app asks this every minute and shows a pop-up for each one.
+    return [r for r in reminders_today(tz, now, user_id) if r["status"] == "due"]

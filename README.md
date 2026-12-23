@@ -71,6 +71,11 @@ python -m pytest
 | GET | `/shopping-list` | yes | V2: my drugs with 7 pills or fewer, or expiring within 30 days, plus what I typed in |
 | POST | `/shopping-list` | yes | V2: add something to buy |
 | DELETE | `/shopping-list/{id}` | yes | V2: "Bought it", remove a typed-in item |
+| GET | `/reminders` | yes | V2: all my reminders |
+| POST | `/reminders` | yes | V2: add a reminder (drug, time like `08:00`, week days) |
+| DELETE | `/reminders/{id}` | yes | V2: remove a reminder |
+| GET | `/reminders/today?tz=Asia/Jerusalem` | yes | V2: today's reminders, each taken, due or upcoming |
+| GET | `/reminders/due?tz=Asia/Jerusalem` | yes | V2: only the due ones. The app asks this every minute and shows a pop-up |
 
 **V2 dangerous mix warnings:** `/scan` and `POST /my-medications` also return `warnings`: the drugs in my list that are risky with this one.
 The demo pairs are in `server/seed.py` (try NFC-006 Aspirin and NFC-007 Warfarin). They are a small demo list, not medical advice.
