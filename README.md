@@ -9,7 +9,7 @@ Then tap "I took it", see your history, and get alerts before a drug expires.
 
 **Version 2** = dangerous mix warnings, pills left and a shopping list, reminders with a pop-up, a daily log, and a new home screen.
 
-**Medicine search** = find 120 common medicines by active ingredient, brand name or Hebrew name ("Tylenol", "Acamol" and "אקמול" all find Paracetamol), and add one without a tag by typing the expiry date from the box.
+**Medicine search** = find 120 common medicines by active ingredient, brand name or Hebrew name ("Tylenol", "Acamol" and "אקמול" all find Paracetamol), and add one without a tag by picking the expiry date in a calendar.
 
 | Login | My meds | Scan | Alerts | History |
 |---|---|---|---|---|

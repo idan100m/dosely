@@ -1,6 +1,6 @@
 import asyncio
 import os
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -466,20 +466,43 @@ def main(page: ft.Page):
         show("Find a medicine", *rows)
 
     def show_add_found(drug):
-        expiry = ft.TextField(label="Expiry date, like 2027-05-31")
+        # The user clicks the date in a small calendar, so it is never in a wrong format.
+        picked = {"date": None}
+
+        def date_picked(e):
+            # The browser sends midnight of that day, maybe written in UTC. In Israel that is
+            # still the evening before, so go back to the user's time zone to get the right day.
+            value = e.control.value
+            if value.tzinfo is not None:
+                value = value.astimezone(zone)
+            picked["date"] = value.date()
+            expiry.value = picked["date"].strftime("%d.%m.%Y")
+            expiry.update()
+
+        today = now().date()
+        calendar = ft.DatePicker(
+            help_text="Expiry date on the box",
+            entry_mode=ft.DatePickerEntryMode.CALENDAR_ONLY,
+            current_date=today,
+            first_date=today - timedelta(days=5 * 365),  # an old box can be expired already
+            last_date=today + timedelta(days=10 * 365),
+            on_change=date_picked,
+        )
+        expiry = ft.TextField(label="Expiry date", read_only=True,
+                              helper="Only a month on the box? Pick its last day.",
+                              suffix_icon=ft.Icons.CALENDAR_MONTH,
+                              on_click=lambda e: page.show_dialog(calendar))
         dose = ft.TextField(label="My dose (optional)")
         pills = ft.TextField(label="Pills in the box (optional)")
 
         def do_add(e):
-            try:
-                date.fromisoformat(expiry.value.strip())
-            except ValueError:
-                return message("Type the date like 2027-05-31 (year-month-day)")
+            if picked["date"] is None:
+                return message("Pick the expiry date first")
             count = pills.value.strip()
             if count and not count.isdigit():
                 return message("Pills must be a number, like 30")
             ok, data = call("POST", "/my-medications/from-search",
-                            {"drug_id": drug["id"], "expiry_date": expiry.value.strip(),
+                            {"drug_id": drug["id"], "expiry_date": picked["date"].isoformat(),
                              "dose": dose.value or None,
                              "pills_left": int(count) if count else None})
             if not ok:
