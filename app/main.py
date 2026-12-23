@@ -148,34 +148,176 @@ def main(page: ft.Page):
             panel(*controls),
         )
 
-    # ---------- Login / sign up ----------
+    # ---------- First page: log in / sign up ----------
+
+    def feature(icon, title, text):
+        # One line in the "what can it do" list: a round icon and two texts.
+        return ft.Row([
+            ft.Container(ft.Icon(icon, color=COLORS["header_text"], size=22),
+                         bgcolor=ft.Colors.with_opacity(0.15, ft.Colors.WHITE),
+                         border_radius=12, padding=10),
+            ft.Column([
+                ft.Text(title, size=16, weight=ft.FontWeight.BOLD, color=COLORS["header_text"]),
+                ft.Text(text, size=14, color=COLORS["header_soft"]),
+            ], spacing=2, expand=True),
+        ])
 
     def show_login():
         page.navigation_bar = None
-        name = ft.TextField(label="Name (only for sign up)")
-        email = ft.TextField(label="Email")
-        password = ft.TextField(label="Password", password=True, can_reveal_password=True)
+        # One form for both jobs. "signup" says which one it shows now.
+        form = {"signup": False}
 
-        def do_login(e):
+        def field(label, icon, hint, **more):
+            return ft.TextField(label=label, prefix_icon=icon, autofill_hints=hint,
+                                border_radius=12, filled=True, fill_color=ft.Colors.WHITE,
+                                border_color=ft.Colors.with_opacity(0.4, COLORS["icon"]),
+                                on_submit=lambda e: submit(), **more)  # Enter sends the form
+
+        name = field("Name", ft.Icons.PERSON_OUTLINE, ft.AutofillHint.NAME)
+        email = field("Email", ft.Icons.MAIL_OUTLINE, ft.AutofillHint.EMAIL,
+                      keyboard_type=ft.KeyboardType.EMAIL)
+        password = field("Password", ft.Icons.LOCK_OUTLINE, ft.AutofillHint.PASSWORD,
+                         password=True, can_reveal_password=True)
+
+        title = ft.Text(size=24, weight=ft.FontWeight.BOLD, color=COLORS["text"])
+        subtitle = ft.Text(size=15, color=COLORS["icon"])
+        error = ft.Text(size=14, color=ft.Colors.RED_700, visible=False)
+        main_button = ft.Button(
+            height=50,
+            style=ft.ButtonStyle(bgcolor=COLORS["accent"], color=ft.Colors.WHITE,
+                                 shape=ft.RoundedRectangleBorder(radius=12),
+                                 text_style=ft.TextStyle(size=16, weight=ft.FontWeight.BOLD)),
+            on_click=lambda e: submit(),
+        )
+        question = ft.Text(color=COLORS["icon"])
+        switch_button = ft.TextButton(
+            style=ft.ButtonStyle(text_style=ft.TextStyle(weight=ft.FontWeight.BOLD)),
+            on_click=lambda e: set_mode(not form["signup"]),
+        )
+
+        def set_mode(signup):
+            # Change the words in the box, and show the name only for sign up.
+            form["signup"] = signup
+            name.visible = signup
+            error.visible = False
+            title.value = "Create your account" if signup else "Welcome back"
+            subtitle.value = ("It takes less than a minute." if signup
+                              else "Log in to see your medicines.")
+            main_button.content = "Sign up" if signup else "Log in"
+            question.value = "Already have an account?" if signup else "New to Dosely?"
+            switch_button.content = "Log in" if signup else "Create an account"
+            page.update()
+
+        def show_error(text):
+            error.value = text
+            error.visible = True
+            page.update()
+
+        def submit():
+            if main_button.disabled:  # already waiting for the server
+                return
+            if form["signup"] and not name.value.strip():
+                return show_error("Please type your name")
+            if "@" not in email.value:
+                return show_error("Please type your email")
+            if not password.value:
+                return show_error("Please type your password")
+            # The free server can be slow, so show that something is happening.
+            error.visible = False
+            main_button.disabled = True
+            main_button.content = "One moment..."
+            page.update()
+            problem = send_form()
+            if problem:
+                main_button.disabled = False
+                main_button.content = "Sign up" if form["signup"] else "Log in"
+                show_error(problem)
+
+        def send_form():
+            """Sign up if needed, then log in. Returns the problem, or None if all is well."""
+            if form["signup"]:
+                ok, data = call("POST", "/signup", {"name": name.value, "email": email.value,
+                                                    "password": password.value})
+                if not ok:
+                    return data
+                set_mode(False)  # the account exists now, so a retry should only log in
             ok, data = call("POST", "/login", {"email": email.value, "password": password.value})
             if not ok:
-                return message(data)
+                return data
             state["token"] = data["access_token"]
             state["name"] = data["name"]
+            page.on_resize = None  # only this page changes its layout
             page.navigation_bar = nav
             go_home()
 
-        def do_signup(e):
-            ok, data = call("POST", "/signup",
-                            {"name": name.value, "email": email.value, "password": password.value})
-            if not ok:
-                return message(data)
-            message("Account created. Logging you in...")
-            do_login(e)
+        logo = ft.Row([ft.Image(src="logo.svg", width=40, height=40),
+                       ft.Text("Dosely", size=24, weight=ft.FontWeight.BOLD,
+                               color=COLORS["header_text"])])
+        picture = ft.Image(src="hero.svg", height=270, fit=ft.BoxFit.CONTAIN,
+                           semantics_label="A medicine bottle being scanned by a phone")
+        features = ft.Column([
+            feature(ft.Icons.NFC, "Scan to add",
+                    "The tag on the bottle fills in the medicine and its expiry date."),
+            feature(ft.Icons.ALARM, "Reminders",
+                    "A pop-up when it is time for a dose, while Dosely is open."),
+            feature(ft.Icons.WARNING_AMBER_ROUNDED, "Warnings",
+                    "See what expires soon, and some risky mixes."),
+        ], spacing=16)
+        form_box = ft.Container(
+            ft.AutofillGroup(ft.Column([
+                title, subtitle, name, email, password, error, main_button,
+                ft.Row([question, switch_button], alignment=ft.MainAxisAlignment.CENTER,
+                       spacing=0, wrap=True),
+            ], spacing=14, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)),
+            bgcolor=COLORS["panel"], border_radius=24, padding=28, shadow=soft_shadow(),
+        )
+        footer = ft.Row([
+            ft.Text("Demo project, not medical advice.", size=13, color=COLORS["header_soft"]),
+            ft.TextButton("See the code on GitHub", url="https://github.com/idan100m/dosely",
+                          style=ft.ButtonStyle(color=COLORS["header_text"])),
+        ], alignment=ft.MainAxisAlignment.CENTER, wrap=True)
 
-        show("Dosely", name, email, password,
-             ft.Row([ft.Button("Log in", on_click=do_login),
-                     ft.TextButton("Sign up", on_click=do_signup)]))
+        def intro(title_size):
+            return [
+                ft.Text("All your medicines in one place", size=title_size,
+                        weight=ft.FontWeight.BOLD, color=COLORS["header_text"]),
+                ft.Text("Keep a list of what you take, log every dose, "
+                        "and know what expires soon.", size=17, color=COLORS["header_soft"]),
+            ]
+
+        def is_wide():
+            return (page.width or 0) >= 900
+
+        def draw():
+            form["wide"] = is_wide()
+            if form["wide"]:
+                # Computer: the text and picture on the left, the form on the right.
+                left = ft.Column([*intro(44), picture, features], spacing=18, expand=True)
+                form_box.width = 420
+                body = [logo, ft.Row([left, form_box], spacing=60), footer]
+            else:
+                # Phone: everything in one column, with the form near the top.
+                form_box.width = None
+                body = [logo, *intro(30), form_box, picture, features, footer]
+            page.controls.clear()
+            page.add(ft.Row([ft.Container(
+                ft.Column(body, spacing=24, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+                expand=True, padding=ft.Padding.symmetric(horizontal=side_space()),
+            )]))
+
+        def side_space():
+            # On a big screen, keep the page in the middle and not wider than 1120.
+            return max(0, ((page.width or 0) - 40 - 1120) / 2)
+
+        def on_resize(e):
+            # Draw again only when needed. On a phone, opening the keyboard also
+            # calls this, and drawing again there would close it.
+            if form["wide"] or is_wide():
+                draw()
+
+        page.on_resize = on_resize
+        set_mode(False)
+        draw()
 
     # ---------- Home ----------
 
@@ -631,4 +773,4 @@ def main(page: ft.Page):
 
 
 if __name__ == "__main__":  # not when web.py imports this file
-    ft.run(main)
+    ft.run(main, assets_dir="assets")  # the pictures, in app/assets

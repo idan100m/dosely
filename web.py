@@ -4,6 +4,7 @@
 import os
 import threading
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -58,5 +59,11 @@ def health():
 
 
 app.mount("/api", api)
-# Forget a visitor 5 minutes after they close the tab.
-app.mount("/", flet_fastapi.app(main, app_name="Dosely", session_timeout_seconds=300))
+app.mount("/", flet_fastapi.app(
+    main,
+    app_name="Dosely",
+    app_description="Keep your medicines, reminders and expiry dates in one place.",
+    # Our pictures, the browser tab icon and the logo that shows while the app loads.
+    assets_dir=str(Path(__file__).parent / "app" / "assets"),
+    session_timeout_seconds=300,  # forget a visitor 5 minutes after they close the tab
+))
