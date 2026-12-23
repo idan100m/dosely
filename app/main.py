@@ -342,6 +342,8 @@ def main(page: ft.Page):
                 return show_error("Please type your email")
             if not password.value:
                 return show_error("Please type your password")
+            if form["signup"] and len(password.value) < 8:
+                return show_error("The password needs at least 8 characters")
             # The free server can be slow, so show that something is happening.
             error.visible = False
             main_button.disabled = True
@@ -646,7 +648,7 @@ def main(page: ft.Page):
         result = ft.Column(spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
         def do_scan(e):
-            ok, data = call("GET", f"/scan/{code.value.strip()}")
+            ok, data = call("GET", f"/scan/{quote(code.value.strip(), safe='')}")
             result.controls.clear()
             if not ok:
                 message(data)

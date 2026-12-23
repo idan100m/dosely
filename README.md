@@ -64,6 +64,14 @@ It works on any host that can build the `Dockerfile` and gives HTTPS. Set the st
 | `POSTGRES_SSLMODE` | `require` |
 | `REDIS_URL` | the full Redis address |
 
+## Security
+
+- Passwords are hashed with Argon2. New ones need at least 8 characters, and only 2 are hashed at the same time, to protect the server's memory.
+- Every query for personal data filters by the user in the token. Somebody else's id gives `404`.
+- Login answers the same, and takes the same time, for a wrong password and an unknown email.
+- Every text has a maximum length, and a request over 64 KB is refused (`413`).
+- The website sends security headers, and the Docker container does not run as root.
+
 ## Run the tests
 
 ```bash

@@ -14,7 +14,7 @@ def test_too_many_wrong_passwords_are_blocked():
         assert try_login("limit-a@test.com", "wrong").status_code == 401
 
     # Now even the right password has to wait.
-    blocked = try_login("limit-a@test.com", "pw123")
+    blocked = try_login("limit-a@test.com", "password-123")
     assert blocked.status_code == 429
     assert 0 < int(blocked.headers["Retry-After"]) <= main.LOGIN_WAIT_SECONDS
 
@@ -30,7 +30,7 @@ def test_can_log_in_again_after_the_wait():
 
     # Don't wait 15 minutes: make the counter expire now, like Redis does at the end.
     main.redis_client.expire(main.login_key("limit-c@test.com"), 0)
-    assert try_login("limit-c@test.com", "pw123").status_code == 200
+    assert try_login("limit-c@test.com", "password-123").status_code == 200
 
 
 def test_a_good_login_starts_the_count_again():
@@ -38,7 +38,7 @@ def test_a_good_login_starts_the_count_again():
     for _ in range(2):
         for _ in range(main.MAX_LOGIN_FAILS - 1):
             assert try_login("limit-d@test.com", "wrong").status_code == 401
-        assert try_login("limit-d@test.com", "pw123").status_code == 200
+        assert try_login("limit-d@test.com", "password-123").status_code == 200
 
 
 def test_an_unknown_email_is_blocked_too():
@@ -59,4 +59,4 @@ def test_login_works_when_redis_is_down(monkeypatch):
             raise ConnectionError
 
     monkeypatch.setattr(main, "redis_client", BrokenRedis())
-    assert try_login("limit-e@test.com", "pw123").status_code == 200
+    assert try_login("limit-e@test.com", "password-123").status_code == 200

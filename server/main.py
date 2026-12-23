@@ -5,12 +5,13 @@ from typing import Annotated
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 from sqlalchemy import and_, any_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from server.cache import CACHE_SECONDS, get_redis
@@ -29,6 +30,7 @@ from server.models import (
     User,
 )
 from server.security import (
+    DUMMY_HASH,
     create_token,
     get_current_user_id,
     hash_password,
@@ -46,18 +48,48 @@ MAX_LOGIN_FAILS = 5
 LOGIN_WAIT_SECONDS = 15 * 60
 # The biggest number a Postgres INTEGER can hold, so no row can have a bigger id.
 MAX_ID = 2_147_483_647
+# The biggest request we accept. Our real requests are much smaller.
+MAX_BODY_BYTES = 64 * 1024
 
 app = FastAPI(title="Trufati")
 create_tables()
 redis_client = get_redis()
 
+
+@app.middleware("http")
+async def limit_body_size(request: Request, call_next):
+    # Refuse a huge request before reading it, so it can't fill the server's memory.
+    if "transfer-encoding" in request.headers:
+        # Sent in pieces, without saying the size first. 411 = Length Required.
+        return JSONResponse({"detail": "Content-Length is required"}, status_code=411)
+    if int(request.headers.get("content-length", 0)) > MAX_BODY_BYTES:
+        return JSONResponse({"detail": "Request is too big"}, status_code=413)
+    return await call_next(request)
+
+
+# Values that pass the checks below but can't be saved or calculated, like text with
+# a NUL character or the year 9999. It is a bad request (422), not a server error (500).
+@app.exception_handler(DataError)
+@app.exception_handler(UnicodeEncodeError)
+@app.exception_handler(OverflowError)
+def bad_value(request: Request, error: Exception):
+    return JSONResponse({"detail": "Please check what you typed"}, status_code=422)
+
+
 # ---------- Data the app sends to the server ----------
 
 
+# Every text has a maximum length, so nobody can fill the database with one request.
+Dose = Annotated[str, Field(max_length=200)]
+Pills = Annotated[int, Field(ge=0, le=10_000)]
+
+
 class SignupData(BaseModel):
-    name: str
-    email: str
-    password: str
+    name: str = Field(min_length=1, max_length=100)
+    # Only a simple check: something, one @, something. No spaces.
+    email: str = Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
+    # Only for new accounts. LoginData has no minimum, so old accounts still work.
+    password: str = Field(min_length=8, max_length=128)
 
 
 class LoginData(BaseModel):
@@ -66,24 +98,24 @@ class LoginData(BaseModel):
 
 
 class AddMedicationData(BaseModel):
-    nfc_code: str
-    dose: str | None = None  # optional, e.g. "1 tablet"
-    pills_left: int | None = Field(default=None, ge=0)  # V2, optional, e.g. 30
+    nfc_code: str = Field(max_length=100)
+    dose: Dose | None = None  # optional, e.g. "1 tablet"
+    pills_left: Pills | None = None  # V2, optional, e.g. 30
 
 
 class AddFoundDrugData(BaseModel):
     drug_id: int
     expiry_date: date  # printed on the box. Pydantic refuses a date like 2027-13-01
-    dose: str | None = None
-    pills_left: int | None = Field(default=None, ge=0)
+    dose: Dose | None = None
+    pills_left: Pills | None = None
 
 
 class PillsData(BaseModel):
-    pills_left: int = Field(ge=0)  # ge=0: FastAPI refuses negative numbers with 422
+    pills_left: Pills  # FastAPI refuses negative numbers with 422
 
 
 class ShoppingItemData(BaseModel):
-    item: str = Field(min_length=1)
+    item: str = Field(min_length=1, max_length=200)
 
 
 # A week day: 0 = Monday ... 6 = Sunday.
@@ -92,13 +124,13 @@ WeekDay = Annotated[int, Field(ge=0, le=6)]
 
 class DailyLogData(BaseModel):
     mood: int | None = Field(default=None, ge=1, le=5)  # 1 = bad ... 5 = great
-    note: str | None = None
+    note: str | None = Field(default=None, max_length=2000)
 
 
 class ReminderData(BaseModel):
     my_medication_id: int
     time: time  # Pydantic turns "08:00" into a time object, and refuses "25:00"
-    days: list[WeekDay] = Field(default=[0, 1, 2, 3, 4, 5, 6], min_length=1)
+    days: list[WeekDay] = Field(default=[0, 1, 2, 3, 4, 5, 6], min_length=1, max_length=7)
 
 
 # ---------- Small helpers ----------
@@ -176,7 +208,10 @@ def login(data: LoginData, db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == data.email))
     # Same message for "no such email" and "wrong password",
     # so nobody can find out which emails are registered.
-    if user is None or not verify_password(data.password, user.password_hash):
+    # Check a password even when there is no such user. Without it, the answer would
+    # come back faster, and the time alone would give the secret away.
+    password_ok = verify_password(data.password, user.password_hash if user else DUMMY_HASH)
+    if user is None or not password_ok:
         raise HTTPException(status_code=401, detail="Wrong email or password")
     clear_login_limit(data.email)
     return {
