@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated
@@ -5,6 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 from sqlalchemy import and_, any_, case, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
@@ -37,6 +39,9 @@ EXPIRY_ALERT_DAYS = 30
 LOW_PILLS = 7
 # V2: a dose taken up to this many minutes before a reminder still counts for it.
 EARLY_MINUTES = 60
+# After this many wrong passwords, an email must wait before it can try again.
+MAX_LOGIN_FAILS = 5
+LOGIN_WAIT_SECONDS = 15 * 60
 # The biggest number a Postgres INTEGER can hold, so no row can have a bigger id.
 MAX_ID = 2_147_483_647
 
@@ -115,13 +120,56 @@ def signup(data: SignupData, db: Session = Depends(get_db)):
     return {"message": "User created"}
 
 
+def login_key(email: str):
+    # Hash the email, so Redis never holds the email itself.
+    return f"login_tries:{hashlib.sha256(email.encode()).hexdigest()}"
+
+
+def check_login_limit(email: str):
+    # Count tries per email, not per IP address: online, every login from the web app
+    # comes from our own server, so all the users share one IP address.
+    key = login_key(email)
+    try:
+        # A pipeline sends the commands together, as one step.
+        with redis_client.pipeline() as pipe:
+            # Start at 0 with an expiry. nx=True: only if the key is not there yet,
+            # so more tries never make the wait longer.
+            pipe.set(key, 0, ex=LOGIN_WAIT_SECONDS, nx=True)
+            pipe.incr(key)
+            pipe.ttl(key)  # how many seconds are left
+            _, tries, seconds_left = pipe.execute()
+    except RedisError:
+        # If Redis is down, let people log in without the limit.
+        return
+    if tries > MAX_LOGIN_FAILS:
+        seconds_left = max(seconds_left, 1)
+        minutes = (seconds_left + 59) // 60  # round up
+        raise HTTPException(
+            status_code=429,  # 429 = Too Many Requests
+            detail=f"Too many login attempts. Try again in {minutes} min.",
+            headers={"Retry-After": str(seconds_left)},
+        )
+
+
+def clear_login_limit(email: str):
+    # The password was right: start counting from 0 next time.
+    try:
+        redis_client.delete(login_key(email))
+    except RedisError:
+        pass
+
+
 @app.post("/login")
 def login(data: LoginData, db: Session = Depends(get_db)):
+    # Count this try before checking the password, so many tries
+    # sent at the same moment can't slip past the limit.
+    check_login_limit(data.email)
     user = db.scalar(select(User).where(User.email == data.email))
     # Same message for "no such email" and "wrong password",
     # so nobody can find out which emails are registered.
     if user is None or not verify_password(data.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Wrong email or password")
+    clear_login_limit(data.email)
     return {
         "access_token": create_token(user.id),
         "token_type": "bearer",
