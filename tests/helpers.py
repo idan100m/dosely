@@ -11,7 +11,7 @@ client = TestClient(app)
 
 def login_as(email):
     # Make a user and log in. Returns the header that protected routes need.
-    client.post("/signup", json={"name": "Test", "email": email, "password": "pw123"})
-    response = client.post("/login", json={"email": email, "password": "pw123"})
+    client.post("/signup", json={"name": "Test", "email": email, "password": "password-123"})
+    response = client.post("/login", json={"email": email, "password": "password-123"})
     assert response.status_code == 200
     return {"Authorization": f"Bearer {response.json()['access_token']}"}

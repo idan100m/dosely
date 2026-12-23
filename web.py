@@ -52,6 +52,27 @@ async def add_timezone(request: Request, call_next):
     return await call_next(request)
 
 
+# Extra rules for the browser, sent with every answer.
+SECURITY_HEADERS = {
+    # Other sites can't show our page inside theirs and trick people into clicking on it.
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    # Trust the file type we send, don't guess it.
+    "X-Content-Type-Options": "nosniff",
+    # Don't tell other sites which page the visitor came from.
+    "Referrer-Policy": "no-referrer",
+    # Always use HTTPS here, for the next year.
+    "Strict-Transport-Security": "max-age=31536000",
+}
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.update(SECURITY_HEADERS)
+    return response
+
+
 @app.get("/health")
 def health():
     # The host asks this to know that the app is up.
