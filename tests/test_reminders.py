@@ -1,5 +1,10 @@
+from datetime import datetime
+
+from sqlalchemy import select
+
 from helpers import client, login_as
-from server.database import get_connection
+from server.database import SessionLocal
+from server.models import DoseTaken
 
 # A fixed Monday, so the tests do not depend on today's date or time.
 DAY = "2026-03-02"
@@ -23,14 +28,15 @@ def take_at(headers, med_id, utc_time):
     # Press "I took it", then move the dose to a fixed time (saved in UTC),
     # as if the user had pressed it then.
     client.post(f"/my-medications/{med_id}/take", headers=headers)
-    conn = get_connection()
-    conn.execute(
-        "UPDATE doses_taken SET taken_at = %s WHERE id = "
-        "(SELECT MAX(id) FROM doses_taken WHERE my_medication_id = %s)",
-        (utc_time, med_id),
-    )
-    conn.commit()
-    conn.close()
+    with SessionLocal() as db:
+        last_dose = db.scalar(
+            select(DoseTaken)
+            .where(DoseTaken.my_medication_id == med_id)
+            .order_by(DoseTaken.id.desc())
+            .limit(1)
+        )
+        last_dose.taken_at = datetime.fromisoformat(utc_time)
+        db.commit()
 
 
 def today(headers, at, tz="UTC"):

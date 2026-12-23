@@ -15,7 +15,7 @@ Then tap "I took it", see your history, and get alerts before a drug expires.
 
 ## Built with
 
-- **FastAPI** server with **plain SQL** on **PostgreSQL** (`psycopg` 3, no ORM)
+- **FastAPI** server with the **SQLAlchemy** ORM on **PostgreSQL** (`psycopg` 3 driver)
 - **Redis** cache for the scan lookup (kept 24 hours)
 - **Docker Compose** runs Postgres, Redis and the API together
 - Passwords hashed with **Argon2** (`pwdlib`), login with **JWT** tokens (`pyjwt`)

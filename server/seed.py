@@ -1,6 +1,9 @@
 from datetime import date, timedelta
 
-from server.database import get_connection, create_tables
+from sqlalchemy import select
+
+from server.database import SessionLocal, create_tables
+from server.models import Bottle, Drug, Interaction
 
 # Demo drugs: (name, strength, instructions)
 DRUGS = [
@@ -41,35 +44,34 @@ INTERACTIONS = [
 ]
 
 def seed():
-    conn = get_connection()
-    for name, strength, instructions in DRUGS:
-        # Only add the drug if a drug with this name is not there yet,
-        # so running the script twice does not make duplicates.
-        if conn.execute("SELECT id FROM drugs WHERE name = %s", (name,)).fetchone() is None:
-            conn.execute(
-                "INSERT INTO drugs (name, strength, instructions) VALUES (%s, %s, %s)",
-                (name, strength, instructions),
+    # Every "is None" check below skips a row that is already there,
+    # so running the script twice does not make duplicates.
+    with SessionLocal() as db:
+        drugs = {}  # drug name -> Drug object
+        for name, strength, instructions in DRUGS:
+            drug = db.scalar(select(Drug).where(Drug.name == name))
+            if drug is None:
+                drug = Drug(name=name, strength=strength, instructions=instructions)
+                db.add(drug)
+            drugs[name] = drug
+        # flush sends the new drugs to Postgres now, so they get their ids.
+        db.flush()
+
+        for nfc_code, drug_name, days in BOTTLES:
+            if db.scalar(select(Bottle).where(Bottle.nfc_code == nfc_code)) is None:
+                expiry = date.today() + timedelta(days=days)
+                db.add(Bottle(nfc_code=nfc_code, drug_id=drugs[drug_name].id, expiry_date=expiry))
+
+        for name_1, name_2, severity, message in INTERACTIONS:
+            # Save the smaller id first, as the table's CHECK requires.
+            id_a, id_b = sorted([drugs[name_1].id, drugs[name_2].id])
+            pair = select(Interaction).where(
+                Interaction.drug_a_id == id_a, Interaction.drug_b_id == id_b
             )
-    for nfc_code, drug_name, days in BOTTLES:
-        drug = conn.execute("SELECT id FROM drugs WHERE name = %s", (drug_name,)).fetchone()
-        expiry = date.today() + timedelta(days=days)
-        # ON CONFLICT DO NOTHING: skip a bottle whose nfc_code is already in the table.
-        conn.execute(
-            "INSERT INTO bottles (nfc_code, drug_id, expiry_date) VALUES (%s, %s, %s) "
-            "ON CONFLICT (nfc_code) DO NOTHING",
-            (nfc_code, drug["id"], expiry),
-        )
-    for name_1, name_2, severity, message in INTERACTIONS:
-        id_1 = conn.execute("SELECT id FROM drugs WHERE name = %s", (name_1,)).fetchone()["id"]
-        id_2 = conn.execute("SELECT id FROM drugs WHERE name = %s", (name_2,)).fetchone()["id"]
-        # Save the smaller id first, as the table's CHECK requires.
-        conn.execute(
-            "INSERT INTO interactions (drug_a_id, drug_b_id, severity, message) "
-            "VALUES (%s, %s, %s, %s) ON CONFLICT (drug_a_id, drug_b_id) DO NOTHING",
-            (min(id_1, id_2), max(id_1, id_2), severity, message),
-        )
-    conn.commit()
-    conn.close()
+            if db.scalar(pair) is None:
+                db.add(Interaction(drug_a_id=id_a, drug_b_id=id_b,
+                                   severity=severity, message=message))
+        db.commit()
 
 if __name__ == "__main__":
     create_tables()

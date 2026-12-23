@@ -104,3 +104,10 @@ def test_cannot_touch_another_users_medication():
 def test_unknown_tag():
     headers = login_as("e@test.com")
     assert client.get("/scan/NFC-999", headers=headers).status_code == 404
+
+
+def test_an_id_too_big_for_the_database_is_not_found():
+    headers = login_as("g@test.com")
+    big = 99999999999
+    for url in (f"/my-medications/{big}", f"/shopping-list/{big}", f"/reminders/{big}"):
+        assert client.delete(url, headers=headers).status_code == 404
