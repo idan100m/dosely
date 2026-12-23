@@ -48,6 +48,18 @@ The server's interactive docs are at http://127.0.0.1:8000/docs.
 
 **Starting over:** `docker compose down -v` deletes all the data. Then repeat steps 2 and 3.
 
+## Put it online
+
+`start.sh` runs the online version (`web.py`): the app as a web page on `/`, and the API's docs on `/api/docs`.
+It works on any host that can build the `Dockerfile` and gives HTTPS. Set the start command to `sh start.sh`, and these variables:
+
+| Variable | Value |
+|---|---|
+| `SECRET_KEY` | a new random secret, not the one from your computer |
+| `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | from the online Postgres (the direct address, not the pooled one) |
+| `POSTGRES_SSLMODE` | `require` |
+| `REDIS_URL` | the full Redis address |
+
 ## Run the tests
 
 ```bash
