@@ -16,7 +16,7 @@ Then tap "I took it", see your history, and get alerts before a drug expires.
 ## Built with
 
 - **FastAPI** server with the **SQLAlchemy** ORM on **PostgreSQL** (`psycopg` 3 driver)
-- **Redis** cache for the scan lookup (kept 24 hours)
+- **Redis** cache for the scan lookup (kept 24 hours), and a login limit: after 5 wrong passwords, that email waits up to 15 minutes
 - **Docker Compose** runs Postgres, Redis and the API together
 - Passwords hashed with **Argon2** (`pwdlib`), login with **JWT** tokens (`pyjwt`)
 - **Flet** app (Python UI) that talks to the server with `httpx`
@@ -72,7 +72,7 @@ python -m pytest
 | Method | Path | Login needed | What it does |
 |---|---|---|---|
 | POST | `/signup` | no | Create an account |
-| POST | `/login` | no | Check email + password, return a token |
+| POST | `/login` | no | Check email + password, return a token. Too many wrong tries: `429` |
 | GET | `/scan/{nfc_code}` | yes | Find the bottle for a tag (drug + expiry date), and say if it is in my list |
 | GET | `/my-medications` | yes | My active drugs, with last time taken |
 | POST | `/my-medications` | yes | Add a scanned bottle to my list (I send my dose, and in V2 how many pills are in it) |
