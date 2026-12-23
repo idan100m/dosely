@@ -1,0 +1,68 @@
+name: Tests
+
+# When to run: on every push to main, and on every pull request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The tests only need to read the code, so give them nothing more.
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    # A fresh Linux computer from GitHub. It is deleted when the job ends.
+    runs-on: ubuntu-latest
+    # Stop the job if something hangs.
+    timeout-minutes: 10
+
+    # Postgres and Redis run in containers next to the tests,
+    # with the same versions as in docker-compose.yml.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: dosely
+          # Not a real secret: this database only lives while the job runs.
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_DB: dosely_test
+        ports:
+          - 5432:5432
+        # Wait until Postgres is ready before starting the steps.
+        options: >-
+          --health-cmd "pg_isready -U dosely -d dosely_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:8
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # How the server logs in to that Postgres.
+    # tests/conftest.py sets the other settings (database names and SECRET_KEY).
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_USER: dosely
+      POSTGRES_PASSWORD: test-password
+      REDIS_HOST: localhost
+
+    steps:
+      # Copy the repo's code onto the computer.
+      - uses: actions/checkout@v7
+      # Install the same Python version as in the Dockerfile,
+      # and keep downloaded packages for the next run.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install packages
+        run: pip install -r requirements.txt
+      - name: Run the tests
+        run: python -m pytest -v
