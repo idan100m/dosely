@@ -1,4 +1,6 @@
-# Dosely
+# Trufati
+
+*Trufati (תרופתי) is Hebrew for "my medicine".*
 
 A medication tracker, built fully in Python.
 Scan the NFC tag on a medicine bottle and the drug, with that bottle's expiry date, is added to your personal list. You only type your dose.
@@ -68,6 +70,8 @@ It works on any host that can build the `Dockerfile` and gives HTTPS. Set the st
 docker compose exec postgres createdb -U dosely dosely_test   # once
 python -m pytest
 ```
+
+The database is still called `dosely`, the project's first name.
 
 ## API
 

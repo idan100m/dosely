@@ -1,4 +1,4 @@
-# The online version of Dosely: the Flet app as a web page, plus the API, on one address.
+# The online version of Trufati: the Flet app as a web page, plus the API, on one address.
 #   /          the app
 #   /api/docs  the API's docs
 import os
@@ -39,7 +39,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
 
 # The server can't see the visitor's time zone, but their browser knows it.
 # This tiny page adds it to the address and opens the app.
-ADD_TIMEZONE = """<!DOCTYPE html><title>Dosely</title><script>
+ADD_TIMEZONE = """<!DOCTYPE html><title>Trufati</title><script>
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 location.replace("/?tz=" + encodeURIComponent(tz));
 </script>"""
@@ -61,7 +61,7 @@ def health():
 app.mount("/api", api)
 app.mount("/", flet_fastapi.app(
     main,
-    app_name="Dosely",
+    app_name="Trufati",
     app_description="Keep your medicines, reminders and expiry dates in one place.",
     # Our pictures, the browser tab icon and the logo that shows while the app loads.
     assets_dir=str(Path(__file__).parent / "app" / "assets"),
