@@ -1,12 +1,29 @@
 import json
-from datetime import date
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Annotated
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import psycopg
 from fastapi import Depends, FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, any_, case, func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, aliased
 
 from server.cache import CACHE_SECONDS, get_redis
-from server.database import get_connection, create_tables
+from server.database import create_tables, get_db
+from server.models import (
+    Bottle,
+    DailyLog,
+    DoseTaken,
+    Drug,
+    History,
+    Interaction,
+    MyMedication,
+    Reminder,
+    ShoppingItem,
+    User,
+)
 from server.security import (
     create_token,
     get_current_user_id,
@@ -16,6 +33,12 @@ from server.security import (
 
 # A drug shows an expiry alert when it expires within this many days.
 EXPIRY_ALERT_DAYS = 30
+# V2: a drug goes on the shopping list when this many pills or fewer are left.
+LOW_PILLS = 7
+# V2: a dose taken up to this many minutes before a reminder still counts for it.
+EARLY_MINUTES = 60
+# The biggest number a Postgres INTEGER can hold, so no row can have a bigger id.
+MAX_ID = 2_147_483_647
 
 app = FastAPI(title="Dosely")
 create_tables()
@@ -38,226 +61,315 @@ class LoginData(BaseModel):
 class AddMedicationData(BaseModel):
     nfc_code: str
     dose: str | None = None  # optional, e.g. "1 tablet"
+    pills_left: int | None = Field(default=None, ge=0)  # V2, optional, e.g. 30
 
 
-# ---------- Small helper ----------
+class PillsData(BaseModel):
+    pills_left: int = Field(ge=0)  # ge=0: FastAPI refuses negative numbers with 422
 
 
-def add_history(conn, user_id: int, action: str, drug_id: int):
-    conn.execute(
-        "INSERT INTO history (user_id, action, drug_id) VALUES (%s, %s, %s)",
-        (user_id, action, drug_id),
-    )
+class ShoppingItemData(BaseModel):
+    item: str = Field(min_length=1)
+
+
+# A week day: 0 = Monday ... 6 = Sunday.
+WeekDay = Annotated[int, Field(ge=0, le=6)]
+
+
+class DailyLogData(BaseModel):
+    mood: int | None = Field(default=None, ge=1, le=5)  # 1 = bad ... 5 = great
+    note: str | None = None
+
+
+class ReminderData(BaseModel):
+    my_medication_id: int
+    time: time  # Pydantic turns "08:00" into a time object, and refuses "25:00"
+    days: list[WeekDay] = Field(default=[0, 1, 2, 3, 4, 5, 6], min_length=1)
+
+
+# ---------- Small helpers ----------
+
+
+def add_history(db: Session, user_id: int, action: str, drug_id: int):
+    db.add(History(user_id=user_id, action=action, drug_id=drug_id))
+
+
+def check_id(row_id: int, detail: str):
+    # An id that does not fit in an INTEGER would make Postgres fail (a 500 error).
+    # It cannot exist, so answer 404 like for any other unknown id.
+    if abs(row_id) > MAX_ID:
+        raise HTTPException(status_code=404, detail=detail)
 
 
 # ---------- Accounts ----------
 
 
 @app.post("/signup", status_code=201)
-def signup(data: SignupData):
-    conn = get_connection()
+def signup(data: SignupData, db: Session = Depends(get_db)):
+    db.add(User(name=data.name, email=data.email, password_hash=hash_password(data.password)))
     try:
-        conn.execute(
-            "INSERT INTO users (name, email, password_hash) VALUES (%s, %s, %s)",
-            (data.name, data.email, hash_password(data.password)),
-        )
-        conn.commit()
-    except psycopg.errors.UniqueViolation:
+        db.commit()
+    except IntegrityError:
+        # The email column is UNIQUE, so Postgres refuses the same email twice.
         raise HTTPException(status_code=400, detail="Email already registered")
-    finally:
-        conn.close()
     return {"message": "User created"}
 
 
 @app.post("/login")
-def login(data: LoginData):
-    conn = get_connection()
-    user = conn.execute(
-        "SELECT id, name, password_hash FROM users WHERE email = %s", (data.email,)
-    ).fetchone()
-    conn.close()
+def login(data: LoginData, db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.email == data.email))
     # Same message for "no such email" and "wrong password",
     # so nobody can find out which emails are registered.
-    if user is None or not verify_password(data.password, user["password_hash"]):
+    if user is None or not verify_password(data.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Wrong email or password")
     return {
-        "access_token": create_token(user["id"]),
+        "access_token": create_token(user.id),
         "token_type": "bearer",
-        "name": user["name"],
+        "name": user.name,
     }
+
+
+# ---------- Dangerous mix warnings (V2) ----------
+
+# Sort warnings so the most dangerous come first.
+SEVERITY_ORDER = case({"high": 1, "medium": 2}, value=Interaction.severity, else_=3)
+
+
+def mix_warnings(db: Session, user_id: int, drug_id: int):
+    # Is this drug risky with any drug already in my list?
+    # Pairs are saved smaller id first, so LEAST/GREATEST puts
+    # (this drug, my drug) in the same order as the table.
+    rank = SEVERITY_ORDER.label("rank")
+    rows = db.execute(
+        select(Drug.name, Interaction.severity, Interaction.message, rank)
+        .distinct()
+        .select_from(MyMedication)
+        .join(MyMedication.bottle)
+        .join(Bottle.drug)
+        .join(
+            Interaction,
+            and_(
+                Interaction.drug_a_id == func.least(drug_id, Bottle.drug_id),
+                Interaction.drug_b_id == func.greatest(drug_id, Bottle.drug_id),
+            ),
+        )
+        .where(MyMedication.user_id == user_id, MyMedication.active == 1)
+        .order_by(rank)
+    )
+    return [
+        {"with_drug": r.name, "severity": r.severity, "message": r.message}
+        for r in rows
+    ]
 
 
 # ---------- Scan a tag ----------
 
 
-def find_bottle(conn, nfc_code: str):
+def find_bottle(db: Session, nfc_code: str):
     # First look in Redis. It keeps data in memory, so it answers faster than Postgres.
     key = f"bottle:{nfc_code}"
     cached = redis_client.get(key)
     if cached is not None:
         return json.loads(cached)
     # Not in Redis yet: ask Postgres.
-    # The tag is on the bottle. JOIN drugs to also get the drug's name and info.
-    bottle = conn.execute(
-        """
-        SELECT b.id AS bottle_id, b.nfc_code, b.expiry_date,
-               d.id AS drug_id, d.name, d.strength, d.instructions
-        FROM bottles b
-        JOIN drugs d ON d.id = b.drug_id
-        WHERE b.nfc_code = %s
-        """,
-        (nfc_code,),
-    ).fetchone()
-    if bottle is None:
-        conn.close()
+    # The tag is on the bottle. Join drugs to also get the drug's name and info.
+    # .mappings() makes each row work like a dict: row["name"].
+    row = db.execute(
+        select(
+            Bottle.id.label("bottle_id"), Bottle.nfc_code, Bottle.expiry_date,
+            Drug.id.label("drug_id"), Drug.name, Drug.strength, Drug.instructions,
+        )
+        .join(Bottle.drug)
+        .where(Bottle.nfc_code == nfc_code)
+    ).mappings().first()
+    if row is None:
         raise HTTPException(status_code=404, detail="Unknown tag")
 
+    bottle = dict(row)
     # Save it in Redis for next time. JSON has no date type,
     # so default=str turns the expiry date into text.
     redis_client.set(key, json.dumps(bottle, default=str), ex=CACHE_SECONDS)
     return bottle
 
 
+def find_in_my_list(db: Session, user_id: int, bottle_id: int):
+    # The id of this bottle in my list, or None if it is not there.
+    return db.scalar(
+        select(MyMedication.id).where(
+            MyMedication.user_id == user_id,
+            MyMedication.bottle_id == bottle_id,
+            MyMedication.active == 1,
+        )
+    )
+
+
 @app.get("/scan/{nfc_code}")
-def scan(nfc_code: str, user_id: int = Depends(get_current_user_id)):
-    conn = get_connection()
-    bottle = find_bottle(conn, nfc_code)
-    mine = conn.execute(
-        "SELECT id FROM my_medications WHERE user_id = %s AND bottle_id = %s AND active = 1",
-        (user_id, bottle["bottle_id"]),
-    ).fetchone()
-    conn.close()
+def scan(
+    nfc_code: str, user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    bottle = find_bottle(db, nfc_code)
     # my_medication_id tells the app what to offer:
     # None -> "Add to my list", a number -> "Remove from my list".
-    return {"bottle": dict(bottle), "my_medication_id": mine["id"] if mine else None}
+    return {
+        "bottle": bottle,
+        "my_medication_id": find_in_my_list(db, user_id, bottle["bottle_id"]),
+        # Warn before the user adds it, if it is risky with a drug they already take.
+        # (A drug is never risky with itself, so a bottle already in my list gives no warning.)
+        "warnings": mix_warnings(db, user_id, bottle["drug_id"]),
+    }
 
 
 # ---------- My medications ----------
 
 
 @app.get("/my-medications")
-def list_my_medications(user_id: int = Depends(get_current_user_id)):
-    conn = get_connection()
-    rows = conn.execute(
-        """
-        SELECT m.id, m.dose, b.nfc_code, b.expiry_date, d.name, d.strength, d.instructions,
-               (SELECT MAX(taken_at) FROM doses_taken WHERE my_medication_id = m.id) AS last_taken
-        FROM my_medications m
-        JOIN bottles b ON b.id = m.bottle_id
-        JOIN drugs d ON d.id = b.drug_id
-        WHERE m.user_id = %s AND m.active = 1
-        ORDER BY b.expiry_date
-        """,
-        (user_id,),
-    ).fetchall()
-    conn.close()
-    return [dict(row) for row in rows]
+def list_my_medications(
+    user_id: int = Depends(get_current_user_id), db: Session = Depends(get_db)
+):
+    # A query inside the query: the last time each drug was taken.
+    last_taken = (
+        select(func.max(DoseTaken.taken_at))
+        .where(DoseTaken.my_medication_id == MyMedication.id)
+        .scalar_subquery()
+    )
+    rows = db.execute(
+        select(
+            MyMedication.id, MyMedication.dose, MyMedication.pills_left,
+            Bottle.nfc_code, Bottle.expiry_date,
+            Drug.name, Drug.strength, Drug.instructions,
+            last_taken.label("last_taken"),
+        )
+        .select_from(MyMedication)
+        .join(MyMedication.bottle)
+        .join(Bottle.drug)
+        .where(MyMedication.user_id == user_id, MyMedication.active == 1)
+        .order_by(Bottle.expiry_date)
+    )
+    return [dict(row) for row in rows.mappings()]
 
 
 @app.post("/my-medications", status_code=201)
 def add_my_medication(
-    data: AddMedicationData, user_id: int = Depends(get_current_user_id)
+    data: AddMedicationData, user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
 ):
-    conn = get_connection()
-    bottle = find_bottle(conn, data.nfc_code)
-    already = conn.execute(
-        "SELECT id FROM my_medications WHERE user_id = %s AND bottle_id = %s AND active = 1",
-        (user_id, bottle["bottle_id"]),
-    ).fetchone()
-    if already:
-        conn.close()
+    bottle = find_bottle(db, data.nfc_code)
+    if find_in_my_list(db, user_id, bottle["bottle_id"]) is not None:
         raise HTTPException(
             status_code=400, detail="This bottle is already in your list"
         )
+    # Check the mix BEFORE adding, so the drug is not compared with itself.
+    # We still add it: the user and their doctor decide, the app only warns.
+    warnings = mix_warnings(db, user_id, bottle["drug_id"])
     # We save only bottle_id. The expiry date stays in the bottles table,
     # so it is stored in one place only.
-    # RETURNING id gives back the id Postgres made for the new row.
-    new = conn.execute(
-        "INSERT INTO my_medications (user_id, bottle_id, dose) VALUES (%s, %s, %s) RETURNING id",
-        (user_id, bottle["bottle_id"], data.dose),
-    ).fetchone()
-    add_history(conn, user_id, "added", bottle["drug_id"])
-    conn.commit()
-    conn.close()
-    return {"id": new["id"]}
+    new = MyMedication(user_id=user_id, bottle_id=bottle["bottle_id"],
+                       dose=data.dose, pills_left=data.pills_left)
+    db.add(new)
+    add_history(db, user_id, "added", bottle["drug_id"])
+    # Both rows are saved together. After this, new.id is the id Postgres made.
+    db.commit()
+    return {"id": new.id, "warnings": warnings}
 
 
-def get_my_medication(conn, medication_id: int, user_id: int):
+def get_my_medication(db: Session, medication_id: int, user_id: int) -> MyMedication:
     # Find the medication only if it belongs to this user and is still active.
     # Another user's id gives 404, so nobody can touch someone else's list.
-    # JOIN bottles to also get drug_id, which the history needs.
-    row = conn.execute(
-        """
-        SELECT m.id, b.drug_id
-        FROM my_medications m
-        JOIN bottles b ON b.id = m.bottle_id
-        WHERE m.id = %s AND m.user_id = %s AND m.active = 1
-        """,
-        (medication_id, user_id),
-    ).fetchone()
-    if row is None:
-        conn.close()
+    check_id(medication_id, "Medication not found")
+    med = db.scalar(
+        select(MyMedication).where(
+            MyMedication.id == medication_id,
+            MyMedication.user_id == user_id,
+            MyMedication.active == 1,
+        )
+    )
+    if med is None:
         raise HTTPException(status_code=404, detail="Medication not found")
-    return row
+    return med
 
 
 @app.delete("/my-medications/{medication_id}")
 def remove_my_medication(
-    medication_id: int, user_id: int = Depends(get_current_user_id)
+    medication_id: int, user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
 ):
-    conn = get_connection()
-    med = get_my_medication(conn, medication_id, user_id)
+    med = get_my_medication(db, medication_id, user_id)
     # "Soft delete": we only mark it inactive, so its doses and history stay.
-    conn.execute("UPDATE my_medications SET active = 0 WHERE id = %s", (medication_id,))
-    add_history(conn, user_id, "removed", med["drug_id"])
-    conn.commit()
-    conn.close()
+    # Changing the object is enough. SQLAlchemy writes the UPDATE at commit.
+    med.active = 0
+    add_history(db, user_id, "removed", med.bottle.drug_id)
+    db.commit()
     return {"message": "Removed"}
 
 
 @app.post("/my-medications/{medication_id}/take", status_code=201)
-def take_dose(medication_id: int, user_id: int = Depends(get_current_user_id)):
-    conn = get_connection()
-    med = get_my_medication(conn, medication_id, user_id)
-    conn.execute(
-        "INSERT INTO doses_taken (my_medication_id) VALUES (%s)", (medication_id,)
+def take_dose(
+    medication_id: int, user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    med = get_my_medication(db, medication_id, user_id)
+    db.add(DoseTaken(my_medication_id=medication_id))
+    # V2: one pill less. "pills_left > 0" keeps it from going below 0,
+    # and a NULL count (unknown) is left alone.
+    # Postgres does the "minus 1" itself, so two taps at the same moment
+    # both count. With med.pills_left -= 1 in Python, one could get lost.
+    db.execute(
+        update(MyMedication)
+        .where(MyMedication.id == medication_id, MyMedication.pills_left > 0)
+        .values(pills_left=MyMedication.pills_left - 1)
     )
-    add_history(conn, user_id, "took", med["drug_id"])
-    conn.commit()
-    conn.close()
+    add_history(db, user_id, "took", med.bottle.drug_id)
+    db.commit()
     return {"message": "Dose saved"}
+
+
+@app.put("/my-medications/{medication_id}/pills")
+def set_pills_left(
+    medication_id: int, data: PillsData, user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    # V2: the user counted the pills, or bought a new pack (a refill).
+    med = get_my_medication(db, medication_id, user_id)
+    med.pills_left = data.pills_left
+    add_history(db, user_id, "refilled", med.bottle.drug_id)
+    db.commit()
+    return {"pills_left": data.pills_left}
 
 
 # ---------- History ----------
 
 
 @app.get("/history")
-def get_history(user_id: int = Depends(get_current_user_id)):
-    conn = get_connection()
-    rows = conn.execute(
-        """
-        SELECT h.action, h.created_at, d.name AS drug_name
-        FROM history h
-        LEFT JOIN drugs d ON d.id = h.drug_id
-        WHERE h.user_id = %s
-        ORDER BY h.id DESC
-        """,
-        (user_id,),
-    ).fetchall()
-    conn.close()
-    return [dict(row) for row in rows]
+def get_history(
+    user_id: int = Depends(get_current_user_id), db: Session = Depends(get_db)
+):
+    rows = db.execute(
+        select(History.action, History.created_at, Drug.name.label("drug_name"))
+        .select_from(History)
+        .outerjoin(History.drug)
+        .where(History.user_id == user_id)
+        .order_by(History.id.desc())
+    )
+    return [dict(row) for row in rows.mappings()]
 
 
 # ---------- Expiry alerts ----------
 
 
+def days_until(expiry_date) -> int:
+    # expiry_date is already a date (Postgres DATE), so we can subtract directly.
+    return (expiry_date - date.today()).days
+
+
 @app.get("/alerts/expiry")
-def expiry_alerts(user_id: int = Depends(get_current_user_id)):
-    rows = list_my_medications(user_id)
+def expiry_alerts(
+    user_id: int = Depends(get_current_user_id), db: Session = Depends(get_db)
+):
+    rows = list_my_medications(user_id, db)
     alerts = []
     for med in rows:
-        # expiry_date is already a date (Postgres DATE), so we can subtract directly.
-        days_left = (med["expiry_date"] - date.today()).days
+        days_left = days_until(med["expiry_date"])
         if days_left <= EXPIRY_ALERT_DAYS:
             alerts.append(
                 {
@@ -269,3 +381,309 @@ def expiry_alerts(user_id: int = Depends(get_current_user_id)):
                 }
             )
     return alerts
+
+
+# ---------- Dangerous mix alerts (V2) ----------
+
+
+@app.get("/alerts/interactions")
+def interaction_alerts(
+    user_id: int = Depends(get_current_user_id), db: Session = Depends(get_db)
+):
+    # "mine" = the drugs in my list. We want every risky pair where BOTH drugs are mine.
+    mine = (
+        select(Bottle.drug_id)
+        .join(MyMedication, MyMedication.bottle_id == Bottle.id)
+        .where(MyMedication.user_id == user_id, MyMedication.active == 1)
+    )
+    # We need the drugs table twice, once for each drug of the pair.
+    # aliased() gives each one its own name.
+    drug_a, drug_b = aliased(Drug), aliased(Drug)
+    rows = db.execute(
+        select(
+            drug_a.name.label("drug_a"), drug_b.name.label("drug_b"),
+            Interaction.severity, Interaction.message,
+        )
+        .select_from(Interaction)
+        .join(drug_a, drug_a.id == Interaction.drug_a_id)
+        .join(drug_b, drug_b.id == Interaction.drug_b_id)
+        .where(Interaction.drug_a_id.in_(mine), Interaction.drug_b_id.in_(mine))
+        .order_by(SEVERITY_ORDER)
+    )
+    return [dict(row) for row in rows.mappings()]
+
+
+# ---------- Shopping list (V2) ----------
+
+
+@app.get("/shopping-list")
+def get_shopping_list(
+    user_id: int = Depends(get_current_user_id), db: Session = Depends(get_db)
+):
+    items = []
+    # 1. Drugs the server adds by itself: running low, or expiring soon.
+    #    They are worked out each time, so they leave the list by themselves
+    #    after a refill (PUT .../pills) or when the drug is removed.
+    for med in list_my_medications(user_id, db):
+        days_left = days_until(med["expiry_date"])
+        if med["pills_left"] is not None and med["pills_left"] <= LOW_PILLS:
+            reason = f"Only {med['pills_left']} pills left"
+        elif days_left < 0:
+            reason = "Expired"
+        elif days_left <= EXPIRY_ALERT_DAYS:
+            reason = f"Expires in {days_left} days"
+        else:
+            continue
+        items.append({"id": None, "item": med["name"], "reason": reason, "auto": True,
+                      "my_medication_id": med["id"]})
+
+    # 2. Things the user typed in.
+    typed_in = db.scalars(
+        select(ShoppingItem).where(ShoppingItem.user_id == user_id).order_by(ShoppingItem.id)
+    )
+    for row in typed_in:
+        items.append({"id": row.id, "item": row.item, "reason": None, "auto": False,
+                      "my_medication_id": None})
+    return items
+
+
+@app.post("/shopping-list", status_code=201)
+def add_shopping_item(
+    data: ShoppingItemData, user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    new = ShoppingItem(user_id=user_id, item=data.item.strip())
+    db.add(new)
+    db.commit()
+    return {"id": new.id}
+
+
+@app.delete("/shopping-list/{item_id}")
+def remove_shopping_item(
+    item_id: int, user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    # "Bought it": delete the row. user_id in the where() means
+    # nobody can delete someone else's item.
+    check_id(item_id, "Item not found")
+    item = db.scalar(
+        select(ShoppingItem).where(
+            ShoppingItem.id == item_id, ShoppingItem.user_id == user_id
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Item not found")
+    db.delete(item)
+    db.commit()
+    return {"message": "Removed"}
+
+
+# ---------- Reminders (V2) ----------
+
+
+def get_zone(tz: str) -> ZoneInfo:
+    # tz is a name like "Asia/Jerusalem". The app sends it, so the server
+    # knows what "08:00" means for this user.
+    try:
+        return ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise HTTPException(status_code=400, detail="Unknown time zone")
+
+
+def utc_naive(local: datetime, zone: ZoneInfo) -> datetime:
+    # Local time -> UTC, without the zone attached, like the TIMESTAMP columns.
+    return local.replace(tzinfo=zone).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def local_naive(utc: datetime, zone: ZoneInfo) -> datetime:
+    # UTC from the database -> the user's local time.
+    return utc.replace(tzinfo=timezone.utc).astimezone(zone).replace(tzinfo=None)
+
+
+def reminders_for_day(db: Session, user_id: int, day: date, zone: ZoneInfo, now: datetime):
+    """Every reminder for one day, each with a status:
+    taken, due (time passed, not taken yet), upcoming, or missed (a past day)."""
+    reminders = db.execute(
+        select(
+            Reminder.id, Reminder.time, Reminder.my_medication_id,
+            Drug.name, MyMedication.dose,
+        )
+        .select_from(Reminder)
+        .join(Reminder.my_medication)
+        .join(MyMedication.bottle)
+        .join(Bottle.drug)
+        .where(
+            MyMedication.user_id == user_id,
+            MyMedication.active == 1,
+            day.weekday() == any_(Reminder.days),  # this week day is in the list
+        )
+        .order_by(Reminder.time, Reminder.id)
+    ).all()
+
+    # The doses taken on this day (from local midnight to the next midnight).
+    start = datetime.combine(day, time.min)
+    end = start + timedelta(days=1)
+    doses = db.execute(
+        select(DoseTaken.my_medication_id, DoseTaken.taken_at)
+        .join(MyMedication, MyMedication.id == DoseTaken.my_medication_id)
+        .where(
+            MyMedication.user_id == user_id,
+            DoseTaken.taken_at >= utc_naive(start, zone),
+            DoseTaken.taken_at < utc_naive(end, zone),
+        )
+    )
+    taken_times = {}  # my_medication_id -> local times the user took it
+    for dose in doses:
+        taken_times.setdefault(dose.my_medication_id, []).append(
+            local_naive(dose.taken_at, zone)
+        )
+
+    # Which dose belongs to which reminder? Each reminder owns the time from
+    # EARLY_MINUTES before it until EARLY_MINUTES before the next reminder of the
+    # same drug. The first one starts at midnight, the last one ends at midnight.
+    # So taking the morning pill at 07:30 never counts for the evening reminder.
+    early = timedelta(minutes=EARLY_MINUTES)
+    result = []
+    for r in reminders:
+        same_drug = [x for x in reminders if x.my_medication_id == r.my_medication_id]
+        i = same_drug.index(r)
+        reminder_at = datetime.combine(day, r.time)
+        window_start = start if i == 0 else reminder_at - early
+        if i + 1 < len(same_drug):
+            window_end = datetime.combine(day, same_drug[i + 1].time) - early
+        else:
+            window_end = end
+        taken = [t for t in taken_times.get(r.my_medication_id, [])
+                 if window_start <= t < window_end]
+
+        if taken:
+            status = "taken"
+        elif reminder_at > now:
+            status = "upcoming"
+        elif day < now.date():
+            status = "missed"
+        else:
+            status = "due"
+        result.append({
+            "id": r.id, "my_medication_id": r.my_medication_id, "name": r.name,
+            "dose": r.dose, "time": r.time, "status": status,
+            "taken_at": min(taken) if taken else None,
+        })
+    return result
+
+
+def local_now(zone: ZoneInfo, now: datetime | None) -> datetime:
+    # "now" can be sent by the tests, to try any time of day.
+    # The app leaves it out, and the server uses the real time.
+    if now is None:
+        return datetime.now(zone).replace(tzinfo=None)
+    return now.replace(tzinfo=None)
+
+
+@app.get("/reminders")
+def list_reminders(
+    user_id: int = Depends(get_current_user_id), db: Session = Depends(get_db)
+):
+    rows = db.execute(
+        select(
+            Reminder.id, Reminder.my_medication_id, Reminder.time, Reminder.days, Drug.name
+        )
+        .select_from(Reminder)
+        .join(Reminder.my_medication)
+        .join(MyMedication.bottle)
+        .join(Bottle.drug)
+        .where(MyMedication.user_id == user_id, MyMedication.active == 1)
+        .order_by(Reminder.time)
+    )
+    return [dict(row) for row in rows.mappings()]
+
+
+@app.post("/reminders", status_code=201)
+def add_reminder(
+    data: ReminderData, user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    get_my_medication(db, data.my_medication_id, user_id)  # 404 if it is not mine
+    days = sorted(set(data.days))  # [0, 0, 2] -> [0, 2]
+    new = Reminder(my_medication_id=data.my_medication_id, time=data.time, days=days)
+    db.add(new)
+    db.commit()
+    return {"id": new.id}
+
+
+@app.delete("/reminders/{reminder_id}")
+def remove_reminder(
+    reminder_id: int, user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    check_id(reminder_id, "Reminder not found")
+    # Join my_medications to check the owner, so only the owner can delete it.
+    reminder = db.scalar(
+        select(Reminder)
+        .join(Reminder.my_medication)
+        .where(Reminder.id == reminder_id, MyMedication.user_id == user_id)
+    )
+    if reminder is None:
+        raise HTTPException(status_code=404, detail="Reminder not found")
+    db.delete(reminder)
+    db.commit()
+    return {"message": "Removed"}
+
+
+@app.get("/reminders/today")
+def reminders_today(
+    tz: str = "UTC", now: datetime | None = None,
+    user_id: int = Depends(get_current_user_id), db: Session = Depends(get_db),
+):
+    zone = get_zone(tz)
+    today_now = local_now(zone, now)
+    return reminders_for_day(db, user_id, today_now.date(), zone, today_now)
+
+
+@app.get("/reminders/due")
+def reminders_due(
+    tz: str = "UTC", now: datetime | None = None,
+    user_id: int = Depends(get_current_user_id), db: Session = Depends(get_db),
+):
+    # The app asks this every minute and shows a pop-up for each one.
+    return [r for r in reminders_today(tz, now, user_id, db) if r["status"] == "due"]
+
+
+# ---------- Daily log (V2) ----------
+
+
+@app.get("/daily-log/{day}")
+def get_daily_log(
+    day: date, tz: str = "UTC", now: datetime | None = None,
+    user_id: int = Depends(get_current_user_id), db: Session = Depends(get_db),
+):
+    # One day: my mood and note, and each reminder taken or missed.
+    zone = get_zone(tz)
+    log = db.scalar(select(DailyLog).where(DailyLog.user_id == user_id, DailyLog.day == day))
+    reminders = reminders_for_day(db, user_id, day, zone, local_now(zone, now))
+    return {
+        "day": day,
+        "mood": log.mood if log else None,
+        "note": log.note if log else None,
+        "reminders": reminders,
+        "taken": sum(r["status"] == "taken" for r in reminders),
+        "missed": sum(r["status"] == "missed" for r in reminders),
+    }
+
+
+@app.put("/daily-log/{day}")
+def save_daily_log(
+    day: date, data: DailyLogData, user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    # "Upsert": add the day's row, or if it is already there (same user and day),
+    # update it instead. "excluded" means "the values we just tried to insert".
+    new = insert(DailyLog).values(user_id=user_id, day=day, mood=data.mood, note=data.note)
+    db.execute(
+        new.on_conflict_do_update(
+            index_elements=["user_id", "day"],
+            set_={"mood": new.excluded.mood, "note": new.excluded.note},
+        )
+    )
+    db.commit()
+    return {"day": day, "mood": data.mood, "note": data.note}

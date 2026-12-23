@@ -1,8 +1,10 @@
 import os
 
-import psycopg
 from dotenv import load_dotenv
-from psycopg.rows import dict_row
+from sqlalchemy import URL, create_engine, text
+from sqlalchemy.orm import sessionmaker
+
+from server.models import Base
 
 # Read the .env file into environment variables.
 load_dotenv()
@@ -14,70 +16,45 @@ DB_NAME = os.environ.get("POSTGRES_DB", "dosely")
 DB_USER = os.environ.get("POSTGRES_USER", "dosely")
 DB_PASSWORD = os.environ.get("POSTGRES_PASSWORD")
 
-
-def get_connection():
-    # dict_row makes each row work like a dict: row["name"].
-    return psycopg.connect(
-        host=DB_HOST,
-        port=DB_PORT,
-        dbname=DB_NAME,
-        user=DB_USER,
+# The engine knows how to reach Postgres. It keeps a few connections open
+# and reuses them (a "connection pool"), which is faster than a new one each time.
+engine = create_engine(
+    URL.create(
+        "postgresql+psycopg",  # talk to Postgres with the psycopg 3 driver
+        username=DB_USER,
         password=DB_PASSWORD,
-        row_factory=dict_row,
-    )
+        host=DB_HOST,
+        port=int(DB_PORT),
+        database=DB_NAME,
+    ),
+    # Check that a kept connection still works before using it again.
+    pool_pre_ping=True,
+    # V2: save and read times in UTC, so reminders can be shown
+    # in each user's own time zone.
+    connect_args={"options": "-c timezone=UTC"},
+)
+
+# SessionLocal() opens a session: our "conversation" with the database.
+SessionLocal = sessionmaker(engine)
+
+
+def get_db():
+    # Any route that asks for this gets its own session. "with" always closes it
+    # at the end, also after an error. What was not committed is thrown away.
+    with SessionLocal() as db:
+        yield db
 
 
 def create_tables():
-    conn = get_connection()
-    conn.execute("""
-    CREATE TABLE IF NOT EXISTS users (
-        id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        name TEXT NOT NULL,
-        email TEXT NOT NULL UNIQUE,
-        password_hash TEXT NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS drugs (
-        id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        name TEXT NOT NULL,
-        strength TEXT,
-        instructions TEXT
-    );
-
-    -- One row per real bottle. The NFC tag is on the bottle,
-    -- so the bottle knows which drug it holds and when it expires.
-    CREATE TABLE IF NOT EXISTS bottles (
-        id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        nfc_code TEXT NOT NULL UNIQUE,
-        drug_id INTEGER NOT NULL REFERENCES drugs(id),
-        expiry_date DATE NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS my_medications (
-        id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        user_id INTEGER NOT NULL REFERENCES users(id),
-        bottle_id INTEGER NOT NULL REFERENCES bottles(id),
-        dose TEXT,
-        active INTEGER DEFAULT 1
-    );
-
-    CREATE TABLE IF NOT EXISTS doses_taken (
-        id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        my_medication_id INTEGER NOT NULL REFERENCES my_medications(id),
-        taken_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS history (
-        id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        user_id INTEGER NOT NULL REFERENCES users(id),
-        action TEXT NOT NULL,
-        drug_id INTEGER REFERENCES drugs(id),
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    conn.commit()
-    conn.close()
+    # Make every table in models.py that is not in the database yet.
+    Base.metadata.create_all(engine)
+    # create_all never changes a table that already exists. So this line adds the
+    # V2 column to a database made by V1, without losing data.
+    with engine.begin() as conn:
+        conn.execute(text(
+            "ALTER TABLE my_medications "
+            "ADD COLUMN IF NOT EXISTS pills_left INTEGER CHECK (pills_left >= 0)"
+        ))
 
 
 if __name__ == "__main__":

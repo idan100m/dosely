@@ -7,13 +7,15 @@ Then tap "I took it", see your history, and get alerts before a drug expires.
 **Version 1** = accounts and login, scan to add/remove a drug, "I took it", history, expiry alerts.
 (In V1 you "scan" by typing the tag code, for example `NFC-001`.)
 
+**Version 2** = dangerous mix warnings, pills left and a shopping list, reminders with a pop-up, a daily log, and a new home screen.
+
 | Login | My meds | Scan | Alerts | History |
 |---|---|---|---|---|
 | ![](docs/screenshots/login.png) | ![](docs/screenshots/my-meds.png) | ![](docs/screenshots/scan.png) | ![](docs/screenshots/alerts.png) | ![](docs/screenshots/history.png) |
 
 ## Built with
 
-- **FastAPI** server with **plain SQL** on **PostgreSQL** (`psycopg` 3, no ORM)
+- **FastAPI** server with the **SQLAlchemy** ORM on **PostgreSQL** (`psycopg` 3 driver)
 - **Redis** cache for the scan lookup (kept 24 hours)
 - **Docker Compose** runs Postgres, Redis and the API together
 - Passwords hashed with **Argon2** (`pwdlib`), login with **JWT** tokens (`pyjwt`)
@@ -32,7 +34,7 @@ python -c "import secrets; print(secrets.token_hex(32))"   # paste this as SECRE
 # 2. Start Postgres, Redis and the API
 docker compose up -d --build
 
-# 3. Add 5 demo drugs and their bottles (NFC-001 ... NFC-005)
+# 3. Add 7 demo drugs, their bottles (NFC-001 ... NFC-007) and the risky pairs
 docker compose exec api python -m server.seed
 
 # 4. Start the app
@@ -61,8 +63,23 @@ python -m pytest
 | POST | `/login` | no | Check email + password, return a token |
 | GET | `/scan/{nfc_code}` | yes | Find the bottle for a tag (drug + expiry date), and say if it is in my list |
 | GET | `/my-medications` | yes | My active drugs, with last time taken |
-| POST | `/my-medications` | yes | Add a scanned bottle to my list (I only send my dose) |
+| POST | `/my-medications` | yes | Add a scanned bottle to my list (I send my dose, and in V2 how many pills are in it) |
 | DELETE | `/my-medications/{id}` | yes | Remove a drug from my list |
-| POST | `/my-medications/{id}/take` | yes | "I took it" |
+| POST | `/my-medications/{id}/take` | yes | "I took it" (V2: one pill less) |
+| PUT | `/my-medications/{id}/pills` | yes | V2: set how many pills are left (after counting or a refill) |
 | GET | `/history` | yes | Everything I did, newest first |
 | GET | `/alerts/expiry` | yes | My drugs that expire within 30 days, or already expired |
+| GET | `/alerts/interactions` | yes | V2: risky drug pairs in my list, most dangerous first |
+| GET | `/shopping-list` | yes | V2: my drugs with 7 pills or fewer, or expiring within 30 days, plus what I typed in |
+| POST | `/shopping-list` | yes | V2: add something to buy |
+| DELETE | `/shopping-list/{id}` | yes | V2: "Bought it", remove a typed-in item |
+| GET | `/reminders` | yes | V2: all my reminders |
+| POST | `/reminders` | yes | V2: add a reminder (drug, time like `08:00`, week days) |
+| DELETE | `/reminders/{id}` | yes | V2: remove a reminder |
+| GET | `/reminders/today?tz=Asia/Jerusalem` | yes | V2: today's reminders, each taken, due or upcoming |
+| GET | `/reminders/due?tz=Asia/Jerusalem` | yes | V2: only the due ones. The app asks this every minute and shows a pop-up |
+| GET | `/daily-log/{day}?tz=Asia/Jerusalem` | yes | V2: one day: my mood, my note, and each reminder taken or missed |
+| PUT | `/daily-log/{day}` | yes | V2: save the day's mood (1-5) and note |
+
+**V2 dangerous mix warnings:** `/scan` and `POST /my-medications` also return `warnings`: the drugs in my list that are risky with this one.
+The demo pairs are in `server/seed.py` (try NFC-006 Aspirin and NFC-007 Warfarin). They are a small demo list, not medical advice.
