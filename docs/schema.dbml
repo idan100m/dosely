@@ -70,3 +70,15 @@ Table reminders {
   time time
   days "integer[]"
 }
+
+// V2: how I felt each day (one row per user per day)
+Table daily_logs {
+  id integer [pk, increment]
+  user_id integer [ref: > users.id]
+  day date
+  mood integer // 1 = bad ... 5 = great
+  note text
+  indexes {
+    (user_id, day) [unique]
+  }
+}

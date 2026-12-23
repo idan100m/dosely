@@ -116,6 +116,17 @@ def create_tables():
         days INTEGER[] NOT NULL DEFAULT '{0,1,2,3,4,5,6}',
         CHECK (days <@ ARRAY[0,1,2,3,4,5,6] AND cardinality(days) > 0)
     );
+
+    -- V2: one row per user per day: how I feel (1-5) and a note.
+    -- UNIQUE (user_id, day) lets the server "insert or update" in one query.
+    CREATE TABLE IF NOT EXISTS daily_logs (
+        id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        day DATE NOT NULL,
+        mood INTEGER CHECK (mood BETWEEN 1 AND 5),
+        note TEXT,
+        UNIQUE (user_id, day)
+    );
     """)
     conn.commit()
     conn.close()

@@ -59,6 +59,11 @@ class ShoppingItemData(BaseModel):
 WeekDay = Annotated[int, Field(ge=0, le=6)]
 
 
+class DailyLogData(BaseModel):
+    mood: int | None = Field(default=None, ge=1, le=5)  # 1 = bad ... 5 = great
+    note: str | None = None
+
+
 class ReminderData(BaseModel):
     my_medication_id: int
     time: time  # Pydantic turns "08:00" into a time object, and refuses "25:00"
@@ -626,3 +631,48 @@ def reminders_due(
 ):
     # The app asks this every minute and shows a pop-up for each one.
     return [r for r in reminders_today(tz, now, user_id) if r["status"] == "due"]
+
+
+# ---------- Daily log (V2) ----------
+
+
+@app.get("/daily-log/{day}")
+def get_daily_log(
+    day: date, tz: str = "UTC", now: datetime | None = None,
+    user_id: int = Depends(get_current_user_id),
+):
+    # One day: my mood and note, and each reminder taken or missed.
+    zone = get_zone(tz)
+    conn = get_connection()
+    log = conn.execute(
+        "SELECT mood, note FROM daily_logs WHERE user_id = %s AND day = %s", (user_id, day)
+    ).fetchone()
+    reminders = reminders_for_day(conn, user_id, day, zone, local_now(zone, now))
+    conn.close()
+    return {
+        "day": day,
+        "mood": log["mood"] if log else None,
+        "note": log["note"] if log else None,
+        "reminders": reminders,
+        "taken": sum(r["status"] == "taken" for r in reminders),
+        "missed": sum(r["status"] == "missed" for r in reminders),
+    }
+
+
+@app.put("/daily-log/{day}")
+def save_daily_log(
+    day: date, data: DailyLogData, user_id: int = Depends(get_current_user_id)
+):
+    conn = get_connection()
+    # "Upsert": add the day's row, or if it is already there (same user and day),
+    # update it instead. EXCLUDED means "the values we just tried to insert".
+    conn.execute(
+        """
+        INSERT INTO daily_logs (user_id, day, mood, note) VALUES (%s, %s, %s, %s)
+        ON CONFLICT (user_id, day) DO UPDATE SET mood = EXCLUDED.mood, note = EXCLUDED.note
+        """,
+        (user_id, day, data.mood, data.note),
+    )
+    conn.commit()
+    conn.close()
+    return {"day": day, "mood": data.mood, "note": data.note}

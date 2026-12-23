@@ -7,6 +7,8 @@ Then tap "I took it", see your history, and get alerts before a drug expires.
 **Version 1** = accounts and login, scan to add/remove a drug, "I took it", history, expiry alerts.
 (In V1 you "scan" by typing the tag code, for example `NFC-001`.)
 
+**Version 2** = dangerous mix warnings, pills left and a shopping list, reminders with a pop-up, a daily log, and a new home screen.
+
 | Login | My meds | Scan | Alerts | History |
 |---|---|---|---|---|
 | ![](docs/screenshots/login.png) | ![](docs/screenshots/my-meds.png) | ![](docs/screenshots/scan.png) | ![](docs/screenshots/alerts.png) | ![](docs/screenshots/history.png) |
@@ -76,6 +78,8 @@ python -m pytest
 | DELETE | `/reminders/{id}` | yes | V2: remove a reminder |
 | GET | `/reminders/today?tz=Asia/Jerusalem` | yes | V2: today's reminders, each taken, due or upcoming |
 | GET | `/reminders/due?tz=Asia/Jerusalem` | yes | V2: only the due ones. The app asks this every minute and shows a pop-up |
+| GET | `/daily-log/{day}?tz=Asia/Jerusalem` | yes | V2: one day: my mood, my note, and each reminder taken or missed |
+| PUT | `/daily-log/{day}` | yes | V2: save the day's mood (1-5) and note |
 
 **V2 dangerous mix warnings:** `/scan` and `POST /my-medications` also return `warnings`: the drugs in my list that are risky with this one.
 The demo pairs are in `server/seed.py` (try NFC-006 Aspirin and NFC-007 Warfarin). They are a small demo list, not medical advice.

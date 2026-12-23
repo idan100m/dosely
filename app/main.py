@@ -1,6 +1,6 @@
 import os
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import flet as ft
 import httpx
@@ -499,10 +499,66 @@ def main(page: ft.Page):
                      ft.TextButton("Later", on_click=lambda e: page.pop_dialog())],
         ))
 
-    # ---------- Daily log (V2, next step) ----------
+    # ---------- Daily log (V2) ----------
 
-    def show_daily_log():
-        show("Daily log", ft.Text("Coming next."))
+    MOOD_ICONS = [ft.Icons.SENTIMENT_VERY_DISSATISFIED, ft.Icons.SENTIMENT_DISSATISFIED,
+                  ft.Icons.SENTIMENT_NEUTRAL, ft.Icons.SENTIMENT_SATISFIED,
+                  ft.Icons.SENTIMENT_VERY_SATISFIED]
+
+    def show_daily_log(day=None):
+        day = day or date.today()
+        ok, log = call("GET", f"/daily-log/{day.isoformat()}?tz={TIMEZONE}")
+        if not ok:
+            return message(log)
+        picked = {"mood": log["mood"]}
+        note = ft.TextField(label="Note (how do you feel?)", value=log["note"] or "",
+                            multiline=True, min_lines=2)
+
+        def mood_button(number):
+            selected = picked["mood"] == number
+            return ft.IconButton(
+                MOOD_ICONS[number - 1], icon_size=36,
+                icon_color=COLORS["accent"] if selected else COLORS["icon"],
+                on_click=lambda e: pick(number),
+            )
+
+        moods = ft.Row([mood_button(n) for n in range(1, 6)])
+
+        def pick(number):
+            picked["mood"] = number
+            moods.controls = [mood_button(n) for n in range(1, 6)]
+            page.update()
+
+        def save(e):
+            ok, data = call("PUT", f"/daily-log/{day.isoformat()}",
+                            {"mood": picked["mood"], "note": note.value or None})
+            message("Saved" if ok else data)
+
+        words = {"taken": ("Taken", ft.Colors.GREEN_700), "missed": ("Missed", ft.Colors.RED),
+                 "due": ("Not taken yet", ft.Colors.ORANGE), "upcoming": ("Later", None)}
+        rows = []
+        for r in log["reminders"]:
+            text, color = words[r["status"]]
+            rows.append(ft.ListTile(title=ft.Text(f"{r['time'][:5]}  {r['name']}"),
+                                    trailing=ft.Text(text, color=color)))
+        if not rows:
+            rows.append(ft.Text("No reminders on this day."))
+
+        one_day = timedelta(days=1)
+        show(
+            "Daily log",
+            # Arrows to move to the day before or after.
+            ft.Row([
+                ft.IconButton(ft.Icons.CHEVRON_LEFT, on_click=lambda e: show_daily_log(day - one_day)),
+                ft.Text(day.strftime("%A, %d %B %Y"), size=18, weight=ft.FontWeight.BOLD),
+                ft.IconButton(ft.Icons.CHEVRON_RIGHT, on_click=lambda e: show_daily_log(day + one_day)),
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            ft.Text("How do you feel?"), moods, note,
+            ft.Button("Save", on_click=save),
+            ft.Text(f"Taken {log['taken']} · Missed {log['missed']}", size=16,
+                    weight=ft.FontWeight.BOLD),
+            *rows,
+        )
 
     # ---------- History ----------
 
