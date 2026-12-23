@@ -1,7 +1,7 @@
 import os
 
 from dotenv import load_dotenv
-from sqlalchemy import URL, create_engine, text
+from sqlalchemy import URL, create_engine, func, select, text
 from sqlalchemy.orm import sessionmaker
 
 from server.models import Base
@@ -47,12 +47,24 @@ def get_db():
         yield db
 
 
+# Any number works, as long as everybody who takes this lock uses the same one.
+SETUP_LOCK = 1
+
+
+def wait_for_setup_lock(conn):
+    # Two servers can start at the same moment on the same database. Without a lock,
+    # both see "this drug is missing" and both add it. With it, the second one waits here.
+    # Postgres frees the lock by itself when the transaction ends.
+    conn.execute(select(func.pg_advisory_xact_lock(SETUP_LOCK)))
+
+
 def create_tables():
-    # Make every table in models.py that is not in the database yet.
-    Base.metadata.create_all(engine)
-    # create_all never changes a table that already exists. So this line adds the
-    # V2 column to a database made by V1, without losing data.
     with engine.begin() as conn:
+        wait_for_setup_lock(conn)
+        # Make every table in models.py that is not in the database yet.
+        Base.metadata.create_all(conn)
+        # create_all never changes a table that already exists. So this line adds the
+        # V2 column to a database made by V1, without losing data.
         conn.execute(text(
             "ALTER TABLE my_medications "
             "ADD COLUMN IF NOT EXISTS pills_left INTEGER CHECK (pills_left >= 0)"

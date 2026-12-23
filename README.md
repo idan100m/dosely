@@ -9,6 +9,8 @@ Then tap "I took it", see your history, and get alerts before a drug expires.
 
 **Version 2** = dangerous mix warnings, pills left and a shopping list, reminders with a pop-up, a daily log, and a new home screen.
 
+**Medicine search** = find 120 common medicines by active ingredient, brand name or Hebrew name ("Tylenol", "Acamol" and "אקמול" all find Paracetamol), and add one without a tag by typing the expiry date from the box.
+
 | Login | My meds | Scan | Alerts | History |
 |---|---|---|---|---|
 | ![](docs/screenshots/login.png) | ![](docs/screenshots/my-meds.png) | ![](docs/screenshots/scan.png) | ![](docs/screenshots/alerts.png) | ![](docs/screenshots/history.png) |
@@ -34,7 +36,7 @@ python -c "import secrets; print(secrets.token_hex(32))"   # paste this as SECRE
 # 2. Start Postgres, Redis and the API
 docker compose up -d --build
 
-# 3. Add 7 demo drugs, their bottles (NFC-001 ... NFC-007) and the risky pairs
+# 3. Add the medicines for the search, 7 demo bottles (NFC-001 ... NFC-007) and the risky pairs
 docker compose exec api python -m server.seed
 
 # 4. Start the app
@@ -75,6 +77,8 @@ python -m pytest
 | POST | `/login` | no | Check email + password, return a token. Too many wrong tries: `429` |
 | GET | `/scan/{nfc_code}` | yes | Find the bottle for a tag (drug + expiry date), and say if it is in my list |
 | GET | `/my-medications` | yes | My active drugs, with last time taken |
+| GET | `/drugs?search=acamol` | yes | Search the medicines by any of their names. Empty search: all of them |
+| POST | `/my-medications/from-search` | yes | Add a medicine I found in the search (I send its expiry date) |
 | POST | `/my-medications` | yes | Add a scanned bottle to my list (I send my dose, and in V2 how many pills are in it) |
 | DELETE | `/my-medications/{id}` | yes | Remove a drug from my list |
 | POST | `/my-medications/{id}/take` | yes | "I took it" (V2: one pill less) |
@@ -95,3 +99,5 @@ python -m pytest
 
 **V2 dangerous mix warnings:** `/scan` and `POST /my-medications` also return `warnings`: the drugs in my list that are risky with this one.
 The demo pairs are in `server/seed.py` (try NFC-006 Aspirin and NFC-007 Warfarin). They are a small demo list, not medical advice.
+
+**Where the medicine list comes from:** the names and uses in `server/medicines.csv` come from [Israel's Ministry of Health drug registry](https://registries.health.gov.il/Medicines). Each line has a registration number, so it can be checked there. International names were checked in [RxNorm](https://www.nlm.nih.gov/research/umls/rxnorm/).

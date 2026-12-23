@@ -13,6 +13,16 @@ Table drugs {
   instructions text
 }
 
+// The other names of a drug: brand names like Acamol, and Hebrew names
+Table drug_names {
+  id integer [pk, increment]
+  drug_id integer [ref: > drugs.id]
+  name varchar
+  indexes {
+    (drug_id, name) [unique]
+  }
+}
+
 Table bottles {
   id integer [pk, increment]
   nfc_code varchar [unique]
