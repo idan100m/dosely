@@ -36,7 +36,11 @@ THEMES = {
 COLORS = THEMES[os.environ.get("DOSELY_THEME", "navy")]
 
 # Warnings keep their own colors in every theme, so they always stand out.
-SEVERITY_COLORS = {"high": ft.Colors.RED, "medium": ft.Colors.ORANGE, "low": ft.Colors.AMBER_800}
+RED, ORANGE, GREEN = ft.Colors.RED_700, ft.Colors.ORANGE_900, ft.Colors.GREEN_700
+SEVERITY_COLORS = {"high": RED, "medium": ORANGE, "low": ft.Colors.AMBER_900}
+
+# From this window width we show the computer design: a menu on top, more columns.
+WIDE = 1000
 
 
 def local_timezone() -> str:
@@ -80,6 +84,16 @@ def make_theme():
             bgcolor=COLORS["panel"],
             indicator_color=ft.Colors.with_opacity(0.15, COLORS["background"]),
         ),
+        # The look of every ft.Button and ft.OutlinedButton in the app.
+        button_theme=ft.ButtonTheme(style=ft.ButtonStyle(
+            bgcolor=COLORS["accent"], color=ft.Colors.WHITE, icon_color=ft.Colors.WHITE,
+            shape=ft.RoundedRectangleBorder(radius=12),
+            padding=ft.Padding.symmetric(horizontal=18, vertical=20),
+        )),
+        outlined_button_theme=ft.OutlinedButtonTheme(style=ft.ButtonStyle(
+            color=COLORS["text"], shape=ft.RoundedRectangleBorder(radius=12),
+            padding=ft.Padding.symmetric(horizontal=18, vertical=20),
+        )),
     )
 
 
@@ -128,26 +142,133 @@ def main(page: ft.Page):
         return False, detail
 
     def message(text):
-        page.show_dialog(ft.SnackBar(ft.Text(text)))
+        # A small dark box at the bottom of the page.
+        page.show_dialog(ft.SnackBar(
+            ft.Text(text), behavior=ft.SnackBarBehavior.FLOATING,
+            width=min(420, (page.width or 420) - 30),
+            shape=ft.RoundedRectangleBorder(radius=12),
+        ))
 
-    def warning_text(severity, title, text):
-        return ft.Text(f"{severity.upper()} RISK: {title}. {text}",
-                       color=SEVERITY_COLORS.get(severity), size=16)
+    def nice_date(text):
+        # "2027-05-31" -> "31 May 2027"
+        return f"{datetime.fromisoformat(text):%d %b %Y}"
+
+    def nice_time(text):
+        # The server saves times in UTC. Show them in the user's time zone.
+        return f"{datetime.fromisoformat(text).astimezone(zone):%d %b %Y, %H:%M}"
+
+    # ---------- Building blocks: every screen is made of these ----------
+
+    def text_field(label, icon=None, **more):
+        return ft.TextField(label=label, prefix_icon=icon, border_radius=12, filled=True,
+                            fill_color=ft.Colors.WHITE,
+                            border_color=ft.Colors.with_opacity(0.4, COLORS["icon"]), **more)
+
+    def logo():
+        return ft.Row([ft.Image(src="logo.svg", width=40, height=40),
+                       ft.Text("Dosely", size=24, weight=ft.FontWeight.BOLD,
+                               color=COLORS["header_text"])], tight=True)
+
+    def badge(icon, color):
+        # An icon on a soft square of the same color.
+        return ft.Container(ft.Icon(icon, color=color, size=24), padding=10, border_radius=12,
+                            bgcolor=ft.Colors.with_opacity(0.12, color))
+
+    def chip(text, color):
+        # A small colored label, like "Expires 31 May 2027".
+        return ft.Container(ft.Text(text, size=13, color=color, weight=ft.FontWeight.W_600),
+                            padding=ft.Padding.symmetric(horizontal=10, vertical=5),
+                            border_radius=20, bgcolor=ft.Colors.with_opacity(0.1, color))
+
+    def heading(text):
+        return ft.Text(text, size=18, weight=ft.FontWeight.BOLD, color=COLORS["text"])
+
+    def soft_text(text):
+        return ft.Text(text, size=14, color=COLORS["icon"])
+
+    def item(icon, title, text="", action=None, color=COLORS["icon"], more=()):
+        # One white card in a list: an icon, a title, a small text, and maybe a button
+        # on the right. "more" is a list of controls to put under the text.
+        words = [ft.Text(title, size=16, weight=ft.FontWeight.W_600, color=COLORS["text"])]
+        if text:
+            words.append(soft_text(text))
+        row = [badge(icon, color), ft.Column(words, spacing=2, expand=True)]
+        if action:
+            row.append(action)
+        return ft.Container(ft.Column([ft.Row(row, spacing=14), *more], spacing=12),
+                            bgcolor=ft.Colors.WHITE, border_radius=14, padding=14)
+
+    def empty(icon, text):
+        # What a list shows when there is nothing in it.
+        return ft.Container(
+            ft.Column([badge(icon, COLORS["icon"]),
+                       ft.Text(text, size=15, color=COLORS["icon"],
+                               text_align=ft.TextAlign.CENTER)],
+                      horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
+            padding=24, alignment=ft.Alignment.CENTER,
+        )
 
     def panel(*controls):
-        # A rounded off-white box. Every screen puts its content in one.
+        # A rounded off-white box. Every screen puts its content in one or more.
         return ft.Container(
-            ft.Column(list(controls), spacing=12),
+            ft.Column(list(controls), spacing=12,
+                      horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
             bgcolor=COLORS["panel"], border_radius=20, padding=20, shadow=soft_shadow(),
         )
 
-    def show(screen_title, *controls):
-        """Clear the page and show one screen: a title, then a box with the content."""
+    def show(screen_title, *controls, menu="My meds"):
+        """Show one screen: a title, then a box with the content."""
+        show_boxes(screen_title, panel(*controls), menu=menu)
+
+    def show_boxes(screen_title, *boxes, menu):
+        """Show one screen with a few boxes under the title."""
+        title = ft.Text(screen_title, size=30, weight=ft.FontWeight.BOLD,
+                        color=COLORS["header_text"])
+        show_page([title, *boxes], menu, max_width=720)
+
+    def top_menu(selected):
+        # The menu on top of the page, only on a computer.
+        def link(label, on_click):
+            background = ft.Colors.with_opacity(0.15, ft.Colors.WHITE)
+            return ft.TextButton(label, on_click=lambda e: on_click(), style=ft.ButtonStyle(
+                color=COLORS["header_text"] if label == selected else COLORS["header_soft"],
+                bgcolor=background if label == selected else None,
+                shape=ft.RoundedRectangleBorder(radius=10)))
+
+        links = [link("Home", go_home), link("My meds", show_my_meds),
+                 link("Reminders", show_reminders), link("Scan", show_scan),
+                 link("Alerts", show_alerts), link("Shopping", show_shopping),
+                 link("Daily log", show_daily_log), link("History", show_history),
+                 link("Log out", logout)]
+        return ft.Row([logo(), ft.Row(links, spacing=2)],
+                      alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
+
+    def show_page(controls, menu, max_width):
+        """Clear the page and show these controls in the middle, not wider than max_width."""
+        top = ft.Container(top_menu(menu), padding=ft.Padding.only(bottom=12))
+        content = ft.Container(ft.Column(controls, spacing=18,
+                                         horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
+        # Which button of the bottom bar is highlighted (the bar is for phones).
+        nav.selected_index = {"Reminders": 1, "Scan": 2, "History": 3}.get(menu, 0)
+
+        def fit():
+            # A computer gets the menu on top, a phone gets the bar at the bottom.
+            space = (page.width or 400) - 40
+            wide = space + 40 >= WIDE
+            top.visible = wide
+            top.width = min(space, 1120)
+            content.width = min(space, max_width)
+            page.navigation_bar = None if wide else nav
+
+        def on_resize(e):
+            fit()
+            page.update()
+
+        fit()
+        page.on_resize = on_resize
         page.controls.clear()
-        page.add(
-            ft.Text(screen_title, size=26, weight=ft.FontWeight.BOLD, color=COLORS["header_text"]),
-            panel(*controls),
-        )
+        page.add(ft.Row([top], alignment=ft.MainAxisAlignment.CENTER),
+                 ft.Row([content], alignment=ft.MainAxisAlignment.CENTER))
 
     # ---------- First page: log in / sign up ----------
 
@@ -169,10 +290,8 @@ def main(page: ft.Page):
         form = {"signup": False}
 
         def field(label, icon, hint, **more):
-            return ft.TextField(label=label, prefix_icon=icon, autofill_hints=hint,
-                                border_radius=12, filled=True, fill_color=ft.Colors.WHITE,
-                                border_color=ft.Colors.with_opacity(0.4, COLORS["icon"]),
-                                on_submit=lambda e: submit(), **more)  # Enter sends the form
+            return text_field(label, icon, autofill_hints=hint,
+                              on_submit=lambda e: submit(), **more)  # Enter sends the form
 
         name = field("Name", ft.Icons.PERSON_OUTLINE, ft.AutofillHint.NAME)
         email = field("Email", ft.Icons.MAIL_OUTLINE, ft.AutofillHint.EMAIL,
@@ -247,13 +366,8 @@ def main(page: ft.Page):
                 return data
             state["token"] = data["access_token"]
             state["name"] = data["name"]
-            page.on_resize = None  # only this page changes its layout
-            page.navigation_bar = nav
             go_home()
 
-        logo = ft.Row([ft.Image(src="logo.svg", width=40, height=40),
-                       ft.Text("Dosely", size=24, weight=ft.FontWeight.BOLD,
-                               color=COLORS["header_text"])])
         picture = ft.Image(src="hero.svg", height=270, fit=ft.BoxFit.CONTAIN,
                            semantics_label="A medicine bottle being scanned by a phone")
         features = ft.Column([
@@ -295,11 +409,11 @@ def main(page: ft.Page):
                 # Computer: the text and picture on the left, the form on the right.
                 left = ft.Column([*intro(44), picture, features], spacing=18, expand=True)
                 form_box.width = 420
-                body = [logo, ft.Row([left, form_box], spacing=60), footer]
+                body = [logo(), ft.Row([left, form_box], spacing=60), footer]
             else:
                 # Phone: everything in one column, with the form near the top.
                 form_box.width = None
-                body = [logo, *intro(30), form_box, picture, features, footer]
+                body = [logo(), *intro(30), form_box, picture, features, footer]
             page.controls.clear()
             page.add(ft.Row([ft.Container(
                 ft.Column(body, spacing=24, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
@@ -322,10 +436,6 @@ def main(page: ft.Page):
 
     # ---------- Home ----------
 
-    def go_home():
-        nav.selected_index = 0  # highlight "Home" in the bottom bar
-        show_home()
-
     def greeting():
         hour = now().hour
         if hour < 12:
@@ -336,41 +446,36 @@ def main(page: ft.Page):
 
     def reminder_card(r):
         # One small card in the "Today" strip.
-        words = {"taken": "Taken", "due": "Due now", "upcoming": "Later today"}
+        words = {"taken": ("Taken", GREEN), "due": ("Due now", COLORS["accent"]),
+                 "upcoming": ("Later today", COLORS["icon"])}
+        text, color = words[r["status"]]
+        card = item(ft.Icons.ALARM, r["name"], f"{r['time'][:5]} · {text}", color=color)
+        card.width = 250
+        return card
+
+    def tile(icon, label, text, on_click):
+        # One big button in the home grid: 2 in a row on a phone, 3 on a computer.
         return ft.Container(
-            ft.Row([
-                ft.Icon(ft.Icons.ALARM, color=COLORS["accent"], size=30),
-                ft.Column([
-                    ft.Text(r["name"], weight=ft.FontWeight.BOLD, color=COLORS["text"], size=16),
-                    ft.Text(f"{r['time'][:5]} · {words.get(r['status'], r['status'])}",
-                            color=COLORS["icon"]),
-                ], spacing=2),
-            ]),
-            bgcolor=COLORS["panel"], border_radius=14, padding=14, width=230,
-            shadow=soft_shadow(),
+            ft.Column([
+                badge(icon, COLORS["accent"]),
+                ft.Text(label, size=18, weight=ft.FontWeight.BOLD, color=COLORS["text"]),
+                soft_text(text),
+            ], spacing=8),
+            bgcolor=COLORS["panel"], border_radius=20, height=160, padding=18,
+            shadow=soft_shadow(), on_click=lambda e: on_click(), col={"xs": 6, "md": 4},
         )
 
-    def tile(icon, label, on_click):
-        # One big square button in the home grid.
-        return ft.Container(
-            ft.Column(
-                [ft.Icon(icon, size=60, color=COLORS["icon"]),
-                 ft.Text(label, size=16, weight=ft.FontWeight.W_600, color=COLORS["text"])],
-                alignment=ft.MainAxisAlignment.CENTER,
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
-            bgcolor=COLORS["panel"], border_radius=18, height=150, expand=True,
-            shadow=soft_shadow(), on_click=lambda e: on_click(),
-        )
-
-    def show_home():
+    def go_home():
         ok, today = call("GET", f"/reminders/today?tz={timezone}")
+        if not state["token"]:  # the login ended, and the login page is already open
+            return
         if not ok:
             today = []
 
         search = ft.TextField(
-            hint_text="Search a medicine, like Acamol", prefix_icon=ft.Icons.SEARCH,
-            border_radius=14, filled=True, expand=True,
+            hint_text="Search a medicine, like Acamol",
+            prefix_icon=ft.Icon(ft.Icons.SEARCH, color=COLORS["header_soft"]),
+            border_radius=14, filled=True,
             fill_color=ft.Colors.with_opacity(0.15, ft.Colors.WHITE),
             border_color=ft.Colors.TRANSPARENT, color=COLORS["header_text"],
             hint_style=ft.TextStyle(color=COLORS["header_soft"]),
@@ -381,22 +486,25 @@ def main(page: ft.Page):
         else:
             strip = ft.Text("No reminders today.", color=COLORS["header_soft"])
 
-        page.controls.clear()
-        page.add(
-            ft.Text(greeting(), size=14, color=COLORS["header_soft"],
-                    weight=ft.FontWeight.W_500),
-            ft.Text(state["name"], size=30, weight=ft.FontWeight.BOLD,
-                    color=COLORS["header_text"]),
-            ft.Row([search]),  # in a Row, expand=True makes it full width
-            ft.Text("Today", size=14, color=COLORS["header_soft"]),
+        show_page([
+            ft.Column([
+                ft.Text(greeting(), size=14, color=COLORS["header_soft"],
+                        weight=ft.FontWeight.W_500),
+                ft.Text(state["name"], size=32, weight=ft.FontWeight.BOLD,
+                        color=COLORS["header_text"]),
+            ], spacing=2),
+            search,
+            ft.Text("Today", size=18, weight=ft.FontWeight.BOLD, color=COLORS["header_text"]),
             strip,
-            ft.Row([tile(ft.Icons.MEDICATION_OUTLINED, "My meds", show_my_meds),
-                    tile(ft.Icons.NFC, "Scan", go_scan)]),
-            ft.Row([tile(ft.Icons.WARNING_AMBER_ROUNDED, "Alerts", show_alerts),
-                    tile(ft.Icons.SHOPPING_CART_OUTLINED, "Shopping", show_shopping)]),
-            ft.Row([tile(ft.Icons.ALARM, "Reminders", go_reminders),
-                    tile(ft.Icons.EVENT_NOTE_OUTLINED, "Daily log", show_daily_log)]),
-        )
+            ft.ResponsiveRow([
+                tile(ft.Icons.MEDICATION_OUTLINED, "My meds", "What you take", show_my_meds),
+                tile(ft.Icons.NFC, "Scan", "Add from a tag", show_scan),
+                tile(ft.Icons.WARNING_AMBER_ROUNDED, "Alerts", "Expiry and mixes", show_alerts),
+                tile(ft.Icons.SHOPPING_CART_OUTLINED, "Shopping", "What to buy", show_shopping),
+                tile(ft.Icons.ALARM, "Reminders", "When to take it", show_reminders),
+                tile(ft.Icons.EVENT_NOTE_OUTLINED, "Daily log", "How you feel", show_daily_log),
+            ], spacing=14, run_spacing=14),
+        ], menu="Home", max_width=1120)
 
     # ---------- My medications ----------
 
@@ -419,27 +527,39 @@ def main(page: ft.Page):
             message("Pills saved" if ok else data)
             show_my_meds()
 
+        def expiry_color(expiry_date):
+            days_left = (datetime.fromisoformat(expiry_date).date() - now().date()).days
+            return RED if days_left < 0 else ORANGE if days_left <= 30 else COLORS["icon"]
+
         cards = []
         for med in meds:
-            last = med["last_taken"] or "never"
-            dose = f"My dose: {med['dose']}\n" if med["dose"] else ""
-            pills = "" if med["pills_left"] is None else f" · Pills left: {med['pills_left']}"
-            pills_field = ft.TextField(label="Pills left", width=120, dense=True)
-            cards.append(ft.Card(ft.Column([
-                ft.ListTile(
-                    title=ft.Text(f"{med['name']} {med['strength'] or ''}"),
-                    subtitle=ft.Text(f"Expires {med['expiry_date']} · Last taken: {last}{pills}\n"
-                                     f"{dose}{med['instructions'] or ''}"),
-                    is_three_line=True,
-                    trailing=ft.Button("I took it", on_click=lambda e, i=med["id"]: take(i)),
-                ),
-                ft.Row([pills_field,
-                        ft.TextButton("Save pills",
-                                      on_click=lambda e, i=med["id"], f=pills_field: set_pills(i, f))]),
-            ])))
+            last = nice_time(med["last_taken"]) if med["last_taken"] else "never"
+            chips = [chip(f"Expires {nice_date(med['expiry_date'])}",
+                          expiry_color(med["expiry_date"]))]
+            if med["dose"]:
+                chips.append(chip(f"My dose: {med['dose']}", COLORS["icon"]))
+            chips.append(chip(f"Last taken: {last}", COLORS["icon"]))
+            pills = "" if med["pills_left"] is None else str(med["pills_left"])
+            pills_field = text_field("Pills left", value=pills, width=95, dense=True)
+            cards.append(item(
+                ft.Icons.MEDICATION_OUTLINED, f"{med['name']} {med['strength'] or ''}",
+                med["instructions"] or "", more=[
+                    ft.Row(chips, wrap=True, spacing=8, run_spacing=8),
+                    ft.Row([
+                        ft.Button("I took it", icon=ft.Icons.CHECK,
+                                  on_click=lambda e, i=med["id"]: take(i)),
+                        ft.Row([
+                            pills_field,
+                            ft.TextButton("Save", on_click=lambda e, i=med["id"], f=pills_field:
+                                          set_pills(i, f)),
+                        ], tight=True, spacing=0),
+                    ], wrap=True, alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                       vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ]))
         if not cards:
-            cards.append(ft.Text("Your list is empty. Search for a medicine or scan a tag to add one."))
-        show(f"Hi {state['name']}, your medications",
+            cards.append(empty(ft.Icons.MEDICATION_OUTLINED,
+                               "Your list is empty. Search for a medicine or scan a tag to add one."))
+        show("My medicines",
              ft.Button("Find a medicine", icon=ft.Icons.SEARCH, on_click=lambda e: show_find()),
              *cards)
 
@@ -450,19 +570,20 @@ def main(page: ft.Page):
         ok, drugs = call("GET", f"/drugs?search={quote(search_text)}")
         if not ok:
             return message(drugs)
-        search = ft.TextField(label="Medicine name", value=search_text, expand=True,
-                              on_submit=lambda e: show_find(e.control.value))
+        search = text_field("Medicine name", ft.Icons.SEARCH, value=search_text, expand=True,
+                            on_submit=lambda e: show_find(e.control.value))
         rows = [ft.Row([search, ft.Button("Search", on_click=lambda e: show_find(search.value))])]
         for drug in drugs:
             names = f"Also called: {', '.join(drug['other_names'])}\n" if drug["other_names"] else ""
-            rows.append(ft.ListTile(
-                title=ft.Text(f"{drug['name']} {drug['strength'] or ''}"),
-                subtitle=ft.Text(f"{names}{drug['instructions'] or ''}"),
-                trailing=ft.Button("Add", on_click=lambda e, d=drug: show_add_found(d)),
+            rows.append(item(
+                ft.Icons.MEDICATION_OUTLINED, f"{drug['name']} {drug['strength'] or ''}",
+                f"{names}{drug['instructions'] or ''}",
+                ft.Button("Add", on_click=lambda e, d=drug: show_add_found(d)),
             ))
         if not drugs:
-            rows.append(ft.Text("No medicine with that name. Check the spelling, "
-                                "or try the active ingredient written on the box."))
+            rows.append(empty(ft.Icons.SEARCH_OFF,
+                              "No medicine with that name. Check the spelling, "
+                              "or try the active ingredient written on the box."))
         show("Find a medicine", *rows)
 
     def show_add_found(drug):
@@ -488,12 +609,12 @@ def main(page: ft.Page):
             last_date=today + timedelta(days=10 * 365),
             on_change=date_picked,
         )
-        expiry = ft.TextField(label="Expiry date", read_only=True,
-                              helper="Only a month on the box? Pick its last day.",
-                              suffix_icon=ft.Icons.CALENDAR_MONTH,
-                              on_click=lambda e: page.show_dialog(calendar))
-        dose = ft.TextField(label="My dose (optional)")
-        pills = ft.TextField(label="Pills in the box (optional)")
+        expiry = text_field("Expiry date", read_only=True,
+                            helper="Only a month on the box? Pick its last day.",
+                            suffix_icon=ft.Icons.CALENDAR_MONTH,
+                            on_click=lambda e: page.show_dialog(calendar))
+        dose = text_field("My dose (optional)")
+        pills = text_field("Pills in the box (optional)")
 
         def do_add(e):
             if picked["date"] is None:
@@ -513,19 +634,16 @@ def main(page: ft.Page):
                 message(f"{drug['name']} added to your list")
             go_home()
 
-        show(f"Add {drug['name']}", ft.Text(drug["instructions"] or ""), expiry, dose, pills,
+        show(f"Add {drug['name']}", soft_text(drug["instructions"] or ""), expiry, dose, pills,
              ft.Row([ft.Button("Add to my list", on_click=do_add),
-                     ft.TextButton("Back", on_click=lambda e: show_find(drug["name"]))]))
+                     ft.OutlinedButton("Back", on_click=lambda e: show_find(drug["name"]))]))
 
     # ---------- Scan a tag ----------
 
-    def go_scan():
-        nav.selected_index = 2
-        show_scan()
-
     def show_scan():
-        code = ft.TextField(label="Tag code (e.g. NFC-001)")
-        result = ft.Column()
+        code = text_field("Tag code", ft.Icons.NFC, hint_text="NFC-001", expand=True,
+                          on_submit=lambda e: do_scan(e))
+        result = ft.Column(spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
         def do_scan(e):
             ok, data = call("GET", f"/scan/{code.value.strip()}")
@@ -534,16 +652,18 @@ def main(page: ft.Page):
                 message(data)
                 return page.update()
             bottle = data["bottle"]  # the drug info + this bottle's expiry date
-            result.controls.append(ft.Text(f"{bottle['name']} {bottle['strength'] or ''}", size=18))
-            result.controls.append(ft.Text(f"Expires {bottle['expiry_date']}"))
-            result.controls.append(ft.Text(bottle["instructions"] or ""))
+            result.controls.append(item(
+                ft.Icons.MEDICATION_OUTLINED, f"{bottle['name']} {bottle['strength'] or ''}",
+                bottle["instructions"] or "",
+                more=[ft.Row([chip(f"Expires {nice_date(bottle['expiry_date'])}",
+                                   COLORS["icon"])])]))
             # V2: warn if this drug is risky with a drug already in my list.
             for w in data["warnings"]:
                 result.controls.append(
-                    warning_text(w["severity"], f"with {w['with_drug']}", w["message"]))
+                    warning_card(w["severity"], f"Risky with {w['with_drug']}", w["message"]))
             if data["my_medication_id"] is None:
-                dose = ft.TextField(label="My dose (optional)")
-                pills = ft.TextField(label="Pills in the bottle (optional)")
+                dose = text_field("My dose (optional)")
+                pills = text_field("Pills in the bottle (optional)")
 
                 def do_add(e):
                     count = pills.value.strip()
@@ -569,13 +689,21 @@ def main(page: ft.Page):
                     message(f"{bottle['name']} removed from your list")
                     go_home()
 
-                result.controls += [ft.Text("This bottle is already in your list."),
-                                    ft.Button("Remove from my list", on_click=do_remove)]
+                result.controls += [soft_text("This bottle is already in your list."),
+                                    ft.OutlinedButton("Remove from my list",
+                                                      on_click=do_remove)]
             page.update()
 
-        show("Scan a tag", code, ft.Button("Scan", on_click=do_scan), result)
+        show("Scan a tag",
+             soft_text("Type the code of the tag on the medicine bottle."),
+             ft.Row([code, ft.Button("Scan", on_click=do_scan)]), result, menu="Scan")
 
     # ---------- Alerts ----------
+
+    def warning_card(severity, title, text):
+        color = SEVERITY_COLORS.get(severity, ORANGE)
+        return item(ft.Icons.WARNING_AMBER_ROUNDED, title, text, color=color,
+                    more=[ft.Row([chip(f"{severity.capitalize()} risk", color)])])
 
     def show_alerts():
         ok, alerts = call("GET", "/alerts/expiry")
@@ -585,21 +713,22 @@ def main(page: ft.Page):
         if not ok:
             return message(mixes)
         # V2: risky mixes first, they matter more than expiry dates.
-        rows = [warning_text(m["severity"], f"{m['drug_a']} + {m['drug_b']}", m["message"])
+        rows = [warning_card(m["severity"], f"{m['drug_a']} + {m['drug_b']}", m["message"])
                 for m in mixes]
         for a in alerts:
             if a["expired"]:
-                text, color = f"{a['name']}: EXPIRED on {a['expiry_date']}", ft.Colors.RED
+                text, color = f"Expired on {nice_date(a['expiry_date'])}", RED
             else:
-                text, color = f"{a['name']}: expires in {a['days_left']} days", ft.Colors.ORANGE
-            rows.append(ft.Text(text, color=color, size=16))
+                text, color = f"Expires in {a['days_left']} days", ORANGE
+            rows.append(item(ft.Icons.EVENT_BUSY, a["name"], text, color=color))
         if not rows:
-            rows.append(ft.Text("No risky mixes found, and nothing expires soon."))
+            rows.append(empty(ft.Icons.CHECK_CIRCLE_OUTLINE,
+                              "No risky mixes found, and nothing expires soon."))
         # The search has many drugs, but we know only a few risky pairs. Say so,
         # so that nobody thinks "no warning" means "safe".
-        rows.append(ft.Text("Dosely knows only a few risky mixes. "
-                            "Always ask a doctor or pharmacist.", color=COLORS["icon"]))
-        show("Alerts", *rows)
+        rows.append(soft_text("Dosely knows only a few risky mixes. "
+                              "Always ask a doctor or pharmacist."))
+        show("Alerts", *rows, menu="Alerts")
 
     # ---------- Shopping list (V2) ----------
 
@@ -607,7 +736,8 @@ def main(page: ft.Page):
         ok, items = call("GET", "/shopping-list")
         if not ok:
             return message(items)
-        new_item = ft.TextField(label="Add something to buy", expand=True)
+        new_item = text_field("Add something to buy", expand=True,
+                              on_submit=lambda e: do_add(e))
 
         def do_add(e):
             if not new_item.value.strip():
@@ -627,24 +757,22 @@ def main(page: ft.Page):
         for it in items:
             if it["auto"]:
                 # Added by the server. It leaves the list after a refill on "My meds".
-                rows.append(ft.ListTile(title=ft.Text(it["item"]),
-                                        subtitle=ft.Text(it["reason"], color=ft.Colors.ORANGE)))
+                rows.append(item(ft.Icons.MEDICATION_OUTLINED, it["item"], it["reason"],
+                                 color=ORANGE))
             else:
-                rows.append(ft.ListTile(
-                    title=ft.Text(it["item"]),
-                    trailing=ft.TextButton("Bought", on_click=lambda e, i=it["id"]: bought(i)),
+                rows.append(item(
+                    ft.Icons.SHOPPING_BAG_OUTLINED, it["item"],
+                    action=ft.OutlinedButton("Bought",
+                                             on_click=lambda e, i=it["id"]: bought(i)),
                 ))
         if not rows:
-            rows.append(ft.Text("Nothing to buy."))
-        show("Shopping list", ft.Row([new_item, ft.Button("Add", on_click=do_add)]), *rows)
+            rows.append(empty(ft.Icons.SHOPPING_CART_OUTLINED, "Nothing to buy."))
+        show("Shopping list", ft.Row([new_item, ft.Button("Add", on_click=do_add)]), *rows,
+             menu="Shopping")
 
     # ---------- Reminders (V2) ----------
 
     DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-
-    def go_reminders():
-        nav.selected_index = 1
-        show_reminders()
 
     def show_reminders():
         ok, today = call("GET", f"/reminders/today?tz={timezone}")
@@ -669,39 +797,41 @@ def main(page: ft.Page):
             show_reminders()
 
         # Today: what is taken, what is due now, what comes later.
-        rows = [ft.Text("Today", size=18, weight=ft.FontWeight.BOLD)]
+        today_rows = [heading("Today")]
         for r in today:
+            color = COLORS["icon"]
             if r["status"] == "taken":
-                status = ft.Text("Taken", color=ft.Colors.GREEN_700)
+                status, color = chip("Taken", GREEN), GREEN
             elif r["status"] == "due":
                 status = ft.Button("I took it",
                                    on_click=lambda e, m=r["my_medication_id"]: take(m))
             else:
-                status = ft.Text("Later today")
-            rows.append(ft.ListTile(title=ft.Text(f"{r['time'][:5]}  {r['name']}"),
-                                    trailing=status))
+                status = chip("Later today", COLORS["icon"])
+            today_rows.append(item(ft.Icons.ALARM, r["name"], r["time"][:5], status, color))
         if not today:
-            rows.append(ft.Text("No reminders today."))
+            today_rows.append(empty(ft.Icons.ALARM, "No reminders today."))
 
         # All my reminders, with a delete button.
-        rows.append(ft.Text("All reminders", size=18, weight=ft.FontWeight.BOLD))
+        all_rows = [heading("All reminders")]
         for r in reminders:
             days = "Every day" if len(r["days"]) == 7 else ", ".join(DAY_NAMES[d] for d in r["days"])
-            rows.append(ft.ListTile(
-                title=ft.Text(f"{r['time'][:5]}  {r['name']}"),
-                subtitle=ft.Text(days),
-                trailing=ft.IconButton(ft.Icons.DELETE_OUTLINE,
-                                       on_click=lambda e, i=r["id"]: remove(i)),
+            all_rows.append(item(
+                ft.Icons.REPEAT, r["name"], f"{r['time'][:5]} · {days}",
+                ft.IconButton(ft.Icons.DELETE_OUTLINE, tooltip="Delete",
+                              on_click=lambda e, i=r["id"]: remove(i)),
             ))
 
         # Add a new reminder: pick a drug, type a time. It repeats every day.
-        drug = ft.Dropdown(label="Drug", options=[
-            ft.DropdownOption(key=str(m["id"]), text=m["name"]) for m in meds])
-        at = ft.TextField(label="Time, like 08:00", width=160)
+        drug = ft.Dropdown(
+            label="Medicine", border_radius=12, filled=True, fill_color=ft.Colors.WHITE,
+            border_color=ft.Colors.with_opacity(0.4, COLORS["icon"]),
+            expand=True,
+            options=[ft.DropdownOption(key=str(m["id"]), text=m["name"]) for m in meds])
+        at = text_field("Time, like 08:00", ft.Icons.SCHEDULE)
 
         def do_add(e):
             if not drug.value:
-                return message("Pick a drug")
+                return message("Pick a medicine")
             ok, data = call("POST", "/reminders",
                             {"my_medication_id": int(drug.value), "time": at.value.strip()})
             if not ok:
@@ -709,9 +839,12 @@ def main(page: ft.Page):
             message("Reminder saved")
             show_reminders()
 
-        rows += [ft.Text("New reminder", size=18, weight=ft.FontWeight.BOLD),
-                 drug, at, ft.Button("Add reminder", on_click=do_add)]
-        show("Reminders", *rows)
+        boxes = [panel(*today_rows)]
+        if reminders:
+            boxes.append(panel(*all_rows))
+        boxes.append(panel(heading("New reminder"), ft.Row([drug]), at,
+                           ft.Button("Add reminder", on_click=do_add)))
+        show_boxes("Reminders", *boxes, menu="Reminders")
 
     async def reminder_loop():
         # Runs in the background: every minute, ask the server what is due,
@@ -755,18 +888,20 @@ def main(page: ft.Page):
         if not ok:
             return message(log)
         picked = {"mood": log["mood"]}
-        note = ft.TextField(label="Note (how do you feel?)", value=log["note"] or "",
-                            multiline=True, min_lines=2)
+        note = text_field("Write a note about your day", value=log["note"] or "",
+                          multiline=True, min_lines=3)
 
         def mood_button(number):
             selected = picked["mood"] == number
             return ft.IconButton(
                 MOOD_ICONS[number - 1], icon_size=36,
                 icon_color=COLORS["accent"] if selected else COLORS["icon"],
+                bgcolor=ft.Colors.with_opacity(0.12, COLORS["accent"]) if selected else None,
                 on_click=lambda e: pick(number),
             )
 
-        moods = ft.Row([mood_button(n) for n in range(1, 6)])
+        moods = ft.Row([mood_button(n) for n in range(1, 6)], spacing=4,
+                       alignment=ft.MainAxisAlignment.CENTER)
 
         def pick(number):
             picked["mood"] = number
@@ -778,30 +913,33 @@ def main(page: ft.Page):
                             {"mood": picked["mood"], "note": note.value or None})
             message("Saved" if ok else data)
 
-        words = {"taken": ("Taken", ft.Colors.GREEN_700), "missed": ("Missed", ft.Colors.RED),
-                 "due": ("Not taken yet", ft.Colors.ORANGE), "upcoming": ("Later", None)}
+        words = {"taken": ("Taken", GREEN), "missed": ("Missed", RED),
+                 "due": ("Not taken yet", ORANGE), "upcoming": ("Later", COLORS["icon"])}
         rows = []
         for r in log["reminders"]:
             text, color = words[r["status"]]
-            rows.append(ft.ListTile(title=ft.Text(f"{r['time'][:5]}  {r['name']}"),
-                                    trailing=ft.Text(text, color=color)))
+            rows.append(item(ft.Icons.ALARM, r["name"], r["time"][:5], chip(text, color), color))
         if not rows:
-            rows.append(ft.Text("No reminders on this day."))
+            rows.append(empty(ft.Icons.ALARM, "No reminders on this day."))
 
         one_day = timedelta(days=1)
-        show(
+        # Arrows to move to the day before or after.
+        day_row = ft.Row([
+            ft.IconButton(ft.Icons.CHEVRON_LEFT, tooltip="The day before",
+                          on_click=lambda e: show_daily_log(day - one_day)),
+            heading(f"{day:%a, %d %b %Y}"),
+            ft.IconButton(ft.Icons.CHEVRON_RIGHT, tooltip="The day after",
+                          on_click=lambda e: show_daily_log(day + one_day)),
+        ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
+        show_boxes(
             "Daily log",
-            # Arrows to move to the day before or after.
-            ft.Row([
-                ft.IconButton(ft.Icons.CHEVRON_LEFT, on_click=lambda e: show_daily_log(day - one_day)),
-                ft.Text(day.strftime("%A, %d %B %Y"), size=18, weight=ft.FontWeight.BOLD),
-                ft.IconButton(ft.Icons.CHEVRON_RIGHT, on_click=lambda e: show_daily_log(day + one_day)),
-            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-            ft.Text("How do you feel?"), moods, note,
-            ft.Button("Save", on_click=save),
-            ft.Text(f"Taken {log['taken']} · Missed {log['missed']}", size=16,
-                    weight=ft.FontWeight.BOLD),
-            *rows,
+            panel(day_row,
+                  ft.Text("How do you feel?", size=16, text_align=ft.TextAlign.CENTER),
+                  moods, note, ft.Button("Save", on_click=save)),
+            panel(heading("Reminders on this day"),
+                  ft.Row([chip(f"Taken {log['taken']}", GREEN), chip(f"Missed {log['missed']}", RED)]),
+                  *rows),
+            menu="Daily log",
         )
 
     # ---------- History ----------
@@ -810,20 +948,26 @@ def main(page: ft.Page):
         ok, items = call("GET", "/history")
         if not ok:
             return message(items)
-        words = {"added": "Added", "removed": "Removed", "took": "Took", "refilled": "Refilled"}
-        rows = [ft.Text(f"{h['created_at']}  {words.get(h['action'], h['action'])} {h['drug_name']}")
-                for h in items]
+        words = {"added": ("Added", ft.Icons.ADD, COLORS["icon"]),
+                 "removed": ("Removed", ft.Icons.DELETE_OUTLINE, RED),
+                 "took": ("Took", ft.Icons.CHECK, GREEN),
+                 "refilled": ("Refilled", ft.Icons.AUTORENEW, COLORS["icon"])}
+        rows = []
+        for h in items:
+            word, icon, color = words[h["action"]]
+            rows.append(item(icon, f"{word} {h['drug_name']}", nice_time(h["created_at"]),
+                             color=color))
         if not rows:
-            rows.append(ft.Text("No actions yet."))
-        show("History", *rows)
+            rows.append(empty(ft.Icons.HISTORY, "No actions yet."))
+        show("History", *rows, menu="History")
 
-    # ---------- Bottom navigation (after login) ----------
+    # ---------- Bottom navigation (after login, on a phone) ----------
 
     def logout():
         state["token"] = None
         show_login()
 
-    screens = [show_home, show_reminders, show_scan, show_history, logout]
+    screens = [go_home, show_reminders, show_scan, show_history, logout]
 
     # The middle Scan button is a round colored circle, so it stands out.
     scan_button = ft.Container(
