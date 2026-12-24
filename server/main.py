@@ -15,7 +15,7 @@ from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from server.cache import CACHE_SECONDS, get_redis
-from server.database import create_tables, get_db
+from server.database import get_db, run_migrations
 from server.models import (
     Bottle,
     DailyLog,
@@ -52,7 +52,7 @@ MAX_ID = 2_147_483_647
 MAX_BODY_BYTES = 64 * 1024
 
 app = FastAPI(title="Trufati")
-create_tables()
+run_migrations()
 redis_client = get_redis()
 
 

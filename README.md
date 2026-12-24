@@ -28,6 +28,7 @@ To try it, sign up, add `NFC-006`, and then scan `NFC-007` to see a mix warning.
 ## Built with
 
 - **FastAPI** server with the **SQLAlchemy** ORM on **PostgreSQL** (`psycopg` 3 driver)
+- **Alembic** migrations for every change to the tables
 - **Redis** cache for the scan lookup (kept 24 hours), and a login limit: after 5 wrong passwords, that email waits up to 15 minutes
 - **Docker Compose** runs Postgres, Redis and the API together
 - Passwords hashed with **Argon2** (`pwdlib`), login with **JWT** tokens (`pyjwt`)
@@ -60,6 +61,23 @@ python app/main.py
 The server's interactive docs are at http://127.0.0.1:8000/docs.
 
 **Starting over:** `docker compose down -v` deletes all the data. Then repeat steps 2 and 3.
+
+## Change the tables
+
+The tables are described in `server/models.py`, and each change to them is a small file in `migrations/versions`.
+The server runs the new files by itself when it starts, so the data stays and nobody has to change the database by hand.
+
+```bash
+# 1. Change a class in server/models.py, then let Alembic write the migration
+alembic revision --autogenerate --rev-id 0002 -m "add drug color"
+
+# 2. Read the new file. Alembic doesn't notice everything, for example a new CHECK on a column
+
+# 3. Run it (or just restart the server)
+alembic upgrade head
+```
+
+`alembic current` shows which migration the database is on, and `alembic downgrade -1` goes one back.
 
 ## Put it online
 
