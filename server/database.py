@@ -1,10 +1,11 @@
 import os
+from pathlib import Path
 
+from alembic import command
+from alembic.config import Config
 from dotenv import load_dotenv
-from sqlalchemy import URL, create_engine, func, select, text
+from sqlalchemy import URL, create_engine, func, select
 from sqlalchemy.orm import sessionmaker
-
-from server.models import Base
 
 # Read the .env file into environment variables.
 load_dotenv()
@@ -47,6 +48,9 @@ def get_db():
         yield db
 
 
+# Alembic's settings file, in the project's main folder.
+ALEMBIC_INI = Path(__file__).parent.parent / "alembic.ini"
+
 # Any number works, as long as everybody who takes this lock uses the same one.
 SETUP_LOCK = 1
 
@@ -58,19 +62,13 @@ def wait_for_setup_lock(conn):
     conn.execute(select(func.pg_advisory_xact_lock(SETUP_LOCK)))
 
 
-def create_tables():
-    with engine.begin() as conn:
-        wait_for_setup_lock(conn)
-        # Make every table in models.py that is not in the database yet.
-        Base.metadata.create_all(conn)
-        # create_all never changes a table that already exists. So this line adds the
-        # V2 column to a database made by V1, without losing data.
-        conn.execute(text(
-            "ALTER TABLE my_medications "
-            "ADD COLUMN IF NOT EXISTS pills_left INTEGER CHECK (pills_left >= 0)"
-        ))
+def run_migrations():
+    # Bring the database up to date: run every file in migrations/versions that did not
+    # run on it yet. Alembic remembers the last one in a table called alembic_version.
+    # The lock above is taken in migrations/env.py.
+    command.upgrade(Config(ALEMBIC_INI), "head")
 
 
 if __name__ == "__main__":
-    create_tables()
-    print("Tables created!")
+    run_migrations()
+    print("The database is up to date!")

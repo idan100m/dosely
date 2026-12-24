@@ -4,7 +4,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from server.database import SessionLocal, create_tables, wait_for_setup_lock
+from server.database import SessionLocal, run_migrations, wait_for_setup_lock
 from server.models import Bottle, Drug, DrugName, Interaction
 
 # Demo drugs: (name, strength, instructions)
@@ -114,6 +114,6 @@ def seed():
         db.commit()
 
 if __name__ == "__main__":
-    create_tables()
+    run_migrations()
     seed()
     print("Medicines, demo bottles and interactions added!")
